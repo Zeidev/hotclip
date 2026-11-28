@@ -616,8 +616,14 @@ export function applyReviews(
     // 次生成(再调一次 LLM 只为标题不值),但评审本来就在读这条片。
     const codesOf = (text: string): HookWarnCode[] =>
       checkHookQuality([{ id: c.id, title: text }], { lang, surface: "stage1" })[0]?.codes ?? [];
+    // clipText 一起传:开场句的「小写起句」判据随这份稿的句首规范走,新旧两句
+    // 必须用同一把尺子判,否则小写稿里返工永远谈不上「弱点变少」(见
+    // hook-quality 的 sentenceCasedOf)。
     const hookCodesOf = (text: string): HookWarnCode[] =>
-      checkHookQuality([{ id: c.id, title: c.title, hook: text }], { lang, surface: "stage1Hook" })[0]?.codes ?? [];
+      checkHookQuality([{ id: c.id, title: c.title, hook: text, clipText: c.text }], {
+        lang,
+        surface: "stage1Hook",
+      })[0]?.codes ?? [];
     const fix = r.titleFix?.trim();
     const oldTitleCodes = codesOf(c.title);
     const newTitleCodes = fix ? codesOf(fix) : [];

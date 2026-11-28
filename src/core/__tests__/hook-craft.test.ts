@@ -4,7 +4,7 @@
  * 所以这里把「三语都在、语言不串、不含时长档位字符串」钉死。
  */
 import { describe, it, expect } from "vitest";
-import { HOOK_MECHANICS, hookCraftSection, onScreenHookRules } from "../hook-craft";
+import { HOOK_MECHANICS, hookCraftSection, onScreenHookRules, pickLineRules } from "../hook-craft";
 
 const LANGS = ["zh", "tr", "en"] as const;
 const CJK = /[一-鿿]/;
@@ -72,5 +72,52 @@ describe("onScreenHookRules", () => {
   it("en/tr 短块同样不夹中文", () => {
     expect(CJK.test(onScreenHookRules("en"))).toBe(false);
     expect(CJK.test(onScreenHookRules("tr"))).toBe(false);
+  });
+});
+
+// 2026-11 真实数据:243 条标题里 207 条没有任何「缺口」标记——一批平铺陈述。
+// 可判定的硬判据会误伤好标题(「烧了四十九万美元」也没标记),所以改进放在
+// 生成端:把「怎么凭空加缺口」写成三种改法。
+describe("陈述改缺口教义(GAP_MOVES)", () => {
+  it("三语块里都有「说法」和三种改法(不是互抄)", () => {
+    expect(hookCraftSection("zh")).toContain("把陈述句改成缺口");
+    expect(hookCraftSection("tr")).toContain("Düz cümleyi boşluğa çevir");
+    expect(hookCraftSection("en")).toContain("Turn a statement into a gap");
+    for (const lang of LANGS) {
+      const s = hookCraftSection(lang);
+      expect(s).toContain("1.");
+      expect(s).toContain("2.");
+      expect(s).toContain("3.");
+    }
+  });
+  it("新增块没把语言串掉或混进时长档位(既有断言覆盖全文,这里点名字)", () => {
+    expect(CJK.test(hookCraftSection("tr"))).toBe(false);
+    expect(CJK.test(hookCraftSection("en"))).toBe(false);
+    expect(TURKISH_LETTERS.test(hookCraftSection("en"))).toBe(false);
+  });
+});
+
+// 挑句子(不是写句子)的判据:开场句 hookFix 与片头预告 coldOpenQuote 共用。
+describe("pickLineRules", () => {
+  it("三语都非空、原生、无中文泄漏,且短于完整教义", () => {
+    for (const lang of LANGS) {
+      const s = pickLineRules(lang);
+      expect(s.trim().length).toBeGreaterThan(20);
+      expect(s.length).toBeLessThan(hookCraftSection(lang).length);
+      expect(s).not.toContain("8~40 秒");
+      expect(s).not.toContain("8–40 seconds");
+      expect(s).not.toContain("8–40 saniye");
+    }
+    expect(CJK.test(pickLineRules("en"))).toBe(false);
+    expect(CJK.test(pickLineRules("tr"))).toBe(false);
+  });
+  it("每条判据都点到:自己站得住 / 收在爆点 / 逐字引文 / 开场句之后", () => {
+    expect(pickLineRules("tr")).toContain("Kendi başına");
+    expect(pickLineRules("tr")).toContain("Birebir alıntı");
+    expect(pickLineRules("tr")).toContain("sonraki");
+    expect(pickLineRules("en")).toContain("Stands alone");
+    expect(pickLineRules("en")).toContain("Verbatim");
+    expect(pickLineRules("zh")).toContain("单独成立");
+    expect(pickLineRules("zh")).toContain("逐字引用");
   });
 });

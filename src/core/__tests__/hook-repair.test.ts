@@ -296,3 +296,67 @@ describe("applyReviews: onarımı kabul etme kuralları", () => {
     expect(weaknessCount(["no-anchor", "topic-label", "too-long"])).toBe(2);
   });
 });
+// 2026-11 gerçek veri (18 proje / 243 aday):18 projenin 15'inde kliplerin tamamı küçük
+// harfle başlıyor (Whisper yazımı). Açılış cümlesi **birebir alıntı** olduğu için
+// büyük/küçük harf modelin seçimi değil; "küçük harf = yarım cümle" çıkarımı o
+// projelerde 122/162 hook-fragment bayrağını (tüm bayrakların %75'i) üretti.
+// Dahası: onarım "zayıflık sayısı gerçekten azalsın" dediği için küçük harfli dökümde
+// hiçbir değiştirme kabul edilemiyordu — kapı fiilen kilitliydi.
+describe("açılış cümlesinin büyük/küçük harfi: dökümün kendi normu", () => {
+  // gerçek örnekler (04efa723 #1 / 0fd7a9bf #3): dökümün tamamı küçük harf
+  const lowerClip = "ilginç bir gün ilginç çok ilginç ben bugün kumara başladım";
+  const codesWith = (hook: string, clipText?: string): HookWarnCode[] =>
+    checkHookQuality([{ id: 1, title: "x", hook, clipText }], { ...tr, surface: "stage1Hook" })[0]?.codes ?? [];
+  const complete = "bugün kumara başladım ve her şeyimi kaybettim";
+
+  it("küçük harfli dökümde tam cümle fragment sayılmaz; clipsiz eski davranış korunur", () => {
+    expect(codesWith(complete, lowerClip)).toEqual([]);
+    expect(codesWith(complete)).toContain("hook-fragment");
+  });
+  it("büyük harf kullanan dökümde küçük harfli açılış gerçekten yarım cümledir", () => {
+    const cased = "Bunu kimse söylemiyor ama gerçek şu ki kasanın anahtarı onda.";
+    expect(codesWith("bunu kimse söylemiyor ama gerçek şu ki", cased)).toContain("hook-fragment");
+  });
+  it("küçük harfli dökümde de kısa açılış ve dolgu açılış yakalanır (kural kapanmadı)", () => {
+    expect(codesWith("müsaade et de", lowerClip)).toContain("hook-fragment"); // 3 kelime
+    expect(codesWith("yani mesela benim oğlum", lowerClip)).toContain("hook-filler-open");
+  });
+  it("küçük harfli dökümde onarım artık mümkün: dolgulu açılış tam cümleyle değişir", () => {
+    const clip = "yani mesela benim oğlum böyle kumar oynamaya başladı ve her şeyi kaybetti";
+    const out = applyReviews(
+      [
+        {
+          id: 1,
+          startSec: 0,
+          endSec: 8,
+          text: clip,
+          title: "Oğlumun kumarı",
+          hook: "yani mesela benim oğlum",
+          reason: "",
+          boundary: "exact" as const,
+          keywords: [],
+          recommended: true,
+          reviewNote: "",
+          score: 90,
+        },
+      ],
+      [{ id: 1, keep: true, gate: "publish", score: 90, note: "", hookFix: "böyle kumar oynamaya başladı ve her şeyi kaybetti" }],
+      "tr"
+    );
+    expect(out[0].hook).toBe("böyle kumar oynamaya başladı ve her şeyi kaybetti");
+  });
+  it("inceleme bloğu dökümün normunu kullanır: küçük harfli dökümde temiz açılışa not düşmez", () => {
+    const txLower: Transcript = {
+      language: "tr",
+      engine: "test",
+      durationSec: 8,
+      segments: [{ id: 1, startSec: 0, endSec: 8, text: lowerClip, words: [] }],
+    };
+    const p = buildReviewPrompt(
+      txLower,
+      [{ id: 1, title: "Kumarı bıraktım", hook: complete, startSec: 0, endSec: 8, text: lowerClip }],
+      "tr"
+    );
+    expect(p).not.toContain("açılış=");
+  });
+});

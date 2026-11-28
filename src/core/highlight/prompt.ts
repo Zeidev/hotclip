@@ -15,7 +15,7 @@ import { referencePromptSection, type ReferenceProfile } from "../reference";
 import { reviewMemorySection, type ReviewRecord } from "../review-memory";
 import { performanceMemorySection, type PerformanceEntry } from "../performance-memory";
 import { genreSection } from "../genre";
-import { hookCraftSection, onScreenHookRules } from "../hook-craft";
+import { hookCraftSection, onScreenHookRules, pickLineRules } from "../hook-craft";
 import { checkHookQuality, needsHookRepair, needsTitleRepair } from "../hook-quality";
 import { clipDurationSec, isStitched, type ClipPiece } from "../../shared/pieces";
 import { CLIP_LENGTH_RANGES, DEFAULT_MAX_CLIPS } from "../../shared/detection-options";
@@ -60,7 +60,7 @@ export const HIGHLIGHT_SYSTEM_PROMPT_ZH = `你是一位顶级短视频切片操�
 - 痛点型:"你是不是也X"、"90%的人不知道X"
 寒暄、自我介绍、"接下来我们看下一个"、慢热铺垫——一律不能当片段开头。
 开头抛出的悬念、问题或承诺,必须在片段里给出答案:只挖坑不填坑的片段,观众划走,系统也按完播排序给分。宁可把兑现答案的那一句一起框进来。
-如果全片最炸的那一句在片段中段(不是第一句),把它逐字抄进 coldOpenQuote:系统会把它剪成片头小预告,再切回完整正片。开头第一句已经承担钩子时就留空字符串。
+如果最炸的那一句在片段中段(不是第一句),把它逐字抄进 coldOpenQuote:系统会把它剪成片头小预告,再切回完整正片。选它的三条:1单独成立——句首不能是「所以/因为/那个/这不」这类要靠上文的词;2收在爆点上——数字/反差/代价/认功放在句子最后;3三到四秒内说完(约 8-12 个词),超了就只截到爆点为止。开头第一句已经承担钩子时就留空字符串。
 开场第一句若是口头填充语起句("嗯""然后""那个""其实")或者半截话,就把片段起点挪到下一句完整的话上(让那句成为片段第一句);口头语不要留在开场句里。
 
 【长度】
@@ -134,7 +134,7 @@ A clip's opening sentence must carry the hook. Patterns that stop the scroll:
 - Pain point: "are you also X?", "90% of people don't know X"
 Greetings, self-introductions, "next up let's look at…", slow build-ups — never open a clip on these.
 Whatever the opening promises — a mystery, a question, a claim — must be answered inside the clip: viewers swipe on an unfilled promise, and platforms rank on watch-through. Frame the line that pays it off into the clip.
-If the single strongest line sits later in the clip rather than first, copy it verbatim into coldOpenQuote: the system cuts it into a short pre-roll before the full clip. Leave it an empty string when the opening sentence already carries the hook.
+If the single strongest line sits later in the clip rather than first, copy it verbatim into coldOpenQuote: the system cuts it into a short pre-roll before the full clip. Three conditions: (1) it stands alone — never opening on a word that points backwards such as "so / because / that is why"; (2) it ends on the punch — the number, contrast, cost or confession goes last; (3) it lands within three to four seconds (roughly 8-12 words); if longer, keep only up to the punch. Leave it an empty string when the opening sentence already carries the hook.
 If the opening line starts on a filler interjection ("um", "well", "so") or is a fragment, move the clip's start to the next complete sentence so that one becomes the first line; never leave the filler in the hook.
 
 【Length】
@@ -208,7 +208,7 @@ Kesitin açılış cümlesi kancayı kendi taşımalı. Türkçede parmağı dur
 - Dert noktası: "Sen de … mı yaşıyorsun?", "İnsanların %90'ı bunu bilmiyor"
 Selamlama, kendini tanıtma, "şimdi sıradaki konuya geçelim", yavaş giriş — kesitin açılışı bunlar asla olmaz.
 Açılışın kurduğu söz — merak, soru ya da iddia — kesitin içinde cevaplanmalı: sözünü tutmayan kesitte izleyici kaydırıp gider, platform da sonuna kadar izlenmeye göre sıralıyor. Cevabı veren cümleyi de kesite al.
-En çarpıcı cümle kesitin ilk cümlesi değil de ortasında/ilerisindeyse onu birebir coldOpenQuote alanına yaz: sistem onu tam kesitten önce kısa bir ön açılış olarak keser. Açılış cümlesi kancayı zaten taşıyorsa boş dize bırak.
+En çarpıcı cümle kesitin ilk cümlesi değil de ortasında/ilerisindeyse onu birebir coldOpenQuote alanına yaz: sistem onu tam kesitten önce kısa bir ön açılış olarak keser. Seçerken üç şart: 1 kendi başına kurulmuş olsun — başında "o yüzden / çünkü / yani / bu da" gibi önceki cümleye bağlanan söz olmasın; 2 vurucu kısım sonda olsun — sayı, karşıtlık, bedel ya da itiraf cümlenin sonuna gelsin; 3 üç-dört saniyede bitsin (yaklaşık 8-12 kelime), uzunsa yalnızca vurucu yere kadar al. Açılış cümlesi kancayı zaten taşıyorsa boş dize bırak.
 Açılış cümlesi dolgu sözle başlıyorsa ("kardeşim", "vallahi", "bak", "şimdi", "yani") ya da yarım kalmışsa, kesitin başlangıcını bir sonraki tam cümlenin başına kaydır; dolgu söz kancada kalmaz.
 
 【Süre】
@@ -904,9 +904,11 @@ Her kesit için "sıfır bağlam" kararını ver — yayını hiç görmemiş gi
 "drop" demekten çekinme: yapay zekâ seçimlerinin %30-45'i çöp çıkıyor ve bu sektörün gerçeği; çöp yayınlamanın bedelini bütün hesap ödüyor. Yayın öncesi son kalite kapısı sensin. keep alanını doldurmaya devam et (publish için true, kalanı false).`;
 
 export function reviewSystemPrompt(transcript: Transcript, langOverride?: PromptLang | PromptLangChoice): string {
-  // teaser 是评审自己写的画面悬念句:短版写法要点(完整教义会挤掉评审本身)
+  // teaser 是评审自己写的画面悬念句:短版写法要点(完整教义会挤掉评审本身)。
+  // 挑句子(hookFix / 片头预告)的判据也在这里给——评审是唯一能从片内文本里
+  // 另挑一句的人,给不给判据决定它挑出来的是爆点还是又一句铺垫。
   const lang = promptLanguage(transcript, langOverride);
-  const rules = onScreenHookRules(lang);
+  const rules = `${onScreenHookRules(lang)}\n${pickLineRules(lang)}`;
   if (lang === "zh") return `${REVIEW_SYSTEM_PROMPT_ZH}\n\n${rules}`;
   if (lang === "tr") return `${REVIEW_SYSTEM_PROMPT_TR}\n\n${rules}`;
   return `${REVIEW_SYSTEM_PROMPT_EN}\n\n${rules}`;
@@ -972,7 +974,9 @@ export function buildReviewPrompt(
   );
   const hookCodesById = new Map(
     checkHookQuality(
-      clips.map((c) => ({ id: c.id, title: c.title, hook: c.hook ?? "" })),
+      // 片段正文一起带上:开场句的「小写起句」判据要看这份稿自己的句首规范
+      // (小写稿里它整批误报,见 hook-quality 的 sentenceCasedOf)
+      clips.map((c) => ({ id: c.id, title: c.title, hook: c.hook ?? "", clipText: c.text })),
       { lang, surface: "stage1Hook" }
     ).map((f) => [f.id, f.codes] as const)
   );
@@ -1010,10 +1014,10 @@ export function buildReviewPrompt(
     })
     .join("\n\n");
   if (zh) {
-    return `逐条盲评下面的候选片段。hook/flow/value/trend 四维各 0-100 打分(横向比较)+ 各一句话理由;payoff=开头许诺的东西在片内兑现了没有(0-100,payoffNote 里写清是哪一句兑现的、没有就写「没有兑现」);teaser=≤15字悬念句(勾人不剧透,逐句稿同款语言);titleFix=候选标题若被「本地质检」点名(或者套话开头/超长/带话题标签/风险词),就按写法要点写一个更好的标题(≤20字,必须含一个片内锚点,不许写成话题条目或中性陈述),标题已经很好就留空字符串;hookFix=候选开场句若被点名(口头填充语起句、半截话),从片段文本里逐字挑一句更适合当开场钩子的句子写进来(必须与片段文本一字不差,不许改写),没有更好的就留空字符串;loop=≤30秒片段能不能无缝循环重看(true/false);verdict=质量门三档(publish/review/drop,判法见系统要求);keep 与 verdict 对应(publish=true,其余 false);note=一句话总评(review/drop 必须说清具体硬伤)。\n\n${blocks}\n\n【输出格式】严格输出 JSON,不要任何多余文字:\n${REVIEW_SHAPE}`;
+    return `逐条盲评下面的候选片段。hook/flow/value/trend 四维各 0-100 打分(横向比较)+ 各一句话理由;payoff=开头许诺的东西在片内兑现了没有(0-100,payoffNote 里写清是哪一句兑现的、没有就写「没有兑现」);teaser=≤15字悬念句(勾人不剧透,逐句稿同款语言);titleFix=候选标题若被「本地质检」点名(或者套话开头/超长/带话题标签/风险词),就按写法要点写一个更好的标题(≤20字,必须含一个片内锚点;把陈述改成缺口——说代价、藏原因,或者摆两件不该同时成立的事;不许写成话题条目),标题已经很好就留空字符串;hookFix=候选开场句若被点名(口头填充语起句、半截话),从片段文本里逐字挑一句更适合当开场钩子的句子写进来(自己站得住、结尾落在爆点上,必须与片段文本一字不差,不许改写),没有更好的就留空字符串;loop=≤30秒片段能不能无缝循环重看(true/false);verdict=质量门三档(publish/review/drop,判法见系统要求);keep 与 verdict 对应(publish=true,其余 false);note=一句话总评(review/drop 必须说清具体硬伤)。\n\n${blocks}\n\n【输出格式】严格输出 JSON,不要任何多余文字:\n${REVIEW_SHAPE}`;
   }
   if (tr) {
-    return `Aşağıdaki adayları tek tek kör değerlendirmeden geçir. hook/flow/value/trend dört boyutun her birine 0-100 puan ver (birbirine göre kıyaslayarak) ve her boyuta tek cümle gerekçe yaz; payoff = açılışın kurduğu söz kesit içinde ödendi mi (0-100; payoffNote içinde hangi cümlenin ödediğini yaz, ödeyen yoksa "ödeyen yok" yaz); teaser = ≤6 kelimelik merak cümlesi (merak uyandırır, spoiler vermez, dökümün diliyle); titleFix = adayın başlığı "Yerel kapı"da işaretlendiyse (ya da kalıp sözle başlıyor, çok uzun, hashtag/risk sözcüğü içeriyorsa) yazma kurallarına göre daha iyi bir başlık yaz (≤8 kelime, klipten somut bir çapa içermeli; konu etiketi ya da nötr cümle olmasın), başlık zaten iyiyse boş bırak; hookFix = açılış cümlesi işaretlendiyse (dolgu sözcükle başlıyor / yarım kalmış) kesit metninden birebir, kanca olarak daha güçlü bir cümle yaz (kesit metniyle harfi harfine aynı olmalı, yeniden yazma), daha iyisi yoksa boş bırak; loop = ≤30 sn kesit dikişsiz tekrar izlenebiliyor mu (true/false); verdict = kalite kapısı üç kademesi (publish/review/drop, kurallar sistem mesajında); keep, verdict ile uyumlu olsun (sadece publish için true); note = tek cümlelik genel değerlendirme (review/drop için kusuru mutlaka söyle).\n\n${blocks}\n\n【Çıktı biçimi】SADECE JSON döndür, başka hiçbir metin ekleme:\n${REVIEW_SHAPE}`;
+    return `Aşağıdaki adayları tek tek kör değerlendirmeden geçir. hook/flow/value/trend dört boyutun her birine 0-100 puan ver (birbirine göre kıyaslayarak) ve her boyuta tek cümle gerekçe yaz; payoff = açılışın kurduğu söz kesit içinde ödendi mi (0-100; payoffNote içinde hangi cümlenin ödediğini yaz, ödeyen yoksa "ödeyen yok" yaz); teaser = ≤6 kelimelik merak cümlesi (merak uyandırır, spoiler vermez, dökümün diliyle); titleFix = adayın başlığı "Yerel kapı"da işaretlendiyse (ya da kalıp sözle başlıyor, çok uzun, hashtag/risk sözcüğü içeriyorsa) yazma kurallarına göre daha iyi bir başlık yaz (≤8 kelime, klipten somut bir çapa içermeli; düz cümleyi boşluğa çevir — bedeli söyle sebebi sakla, ya da aynı anda doğru olamayacak iki şeyi yan yana koy; konu etiketi olmasın), başlık zaten iyiyse boş bırak; hookFix = açılış cümlesi işaretlendiyse (dolgu sözcükle başlıyor / yarım kalmış) kesit metninden birebir, kanca olarak daha güçlü bir cümle yaz (kendi başına kurulmuş olsun, vurucu kısmı sonda olsun, kesit metniyle harfi harfine aynı olmalı, yeniden yazma), daha iyisi yoksa boş bırak; loop = ≤30 sn kesit dikişsiz tekrar izlenebiliyor mu (true/false); verdict = kalite kapısı üç kademesi (publish/review/drop, kurallar sistem mesajında); keep, verdict ile uyumlu olsun (sadece publish için true); note = tek cümlelik genel değerlendirme (review/drop için kusuru mutlaka söyle).\n\n${blocks}\n\n【Çıktı biçimi】SADECE JSON döndür, başka hiçbir metin ekleme:\n${REVIEW_SHAPE}`;
   }
-  return `Blind-review each candidate below. Score hook/flow/value/trend 0-100 each (relative) with a one-line reason per dimension; payoff = was the opening's promise delivered inside the clip (0-100; payoffNote names the line that pays it off, or says nothing does); teaser = a ≤8-word suspense line (intriguing, no spoilers, transcript language); titleFix = if the local gate flagged the title (or the title opens with filler, runs long, or carries a hashtag/risk term), write a stronger title per the writing rules (≤12 words, carrying one concrete anchor from the clip, never a topic label or a neutral statement), and leave it empty when the title is already good; hookFix = if the opening line was flagged (filler opener, fragment), pick the verbatim line from the clip text that works better as the opening hook (it must match the clip text word for word, never rewrite), and leave it empty when no line is better; loop = can a ≤30s clip be rewatched seamlessly (true/false); verdict = the three-tier gate (publish/review/drop, per the system rules); keep mirrors verdict (true only for publish); note = one-line overall verdict (must name the flaw for review/drop).\n\n${blocks}\n\n【Output format】STRICT JSON only:\n${REVIEW_SHAPE}`;
+  return `Blind-review each candidate below. Score hook/flow/value/trend 0-100 each (relative) with a one-line reason per dimension; payoff = was the opening's promise delivered inside the clip (0-100; payoffNote names the line that pays it off, or says nothing does); teaser = a ≤8-word suspense line (intriguing, no spoilers, transcript language); titleFix = if the local gate flagged the title (or the title opens with filler, runs long, or carries a hashtag/risk term), write a stronger title per the writing rules (≤12 words, carrying one concrete anchor from the clip; turn the statement into a gap — state the cost and withhold the cause, or set two things side by side that cannot both be true; never a topic label), and leave it empty when the title is already good; hookFix = if the opening line was flagged (filler opener, fragment), pick the verbatim line from the clip text that works better as the opening hook (it stands on its own and ends on the punch; it must match the clip text word for word, never rewrite), and leave it empty when no line is better; loop = can a ≤30s clip be rewatched seamlessly (true/false); verdict = the three-tier gate (publish/review/drop, per the system rules); keep mirrors verdict (true only for publish); note = one-line overall verdict (must name the flaw for review/drop).\n\n${blocks}\n\n【Output format】STRICT JSON only:\n${REVIEW_SHAPE}`;
 }

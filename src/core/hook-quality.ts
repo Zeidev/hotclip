@@ -20,6 +20,10 @@
  * 三条坏标题更贵。所以 needsTitleRepair/needsHookRepair 用它,采纳与否另有一道
  * 更严的关(detect.ts:新文本必须真的少一个弱点)。
  *
+ * 开场句的「小写起句」判据随片段文本走:句子是逐字引文,大小写属于转写稿的
+ * 风格。稿子全小写时这条判据整批误报(实测 75%),所以 HookCandidate.clipText
+ * 判定该稿的句首规范后再决定用不用它(见 sentenceCasedOf)。
+ *
  * 刻意不做的事:不在这里判定「承诺是否兑现」——missingHookPayoffs(qa.ts)要
  * 全片文本,而发布链路手上只有 300 字节选(publish.ts),拿它判会造出假的
  * 「没兑现」;也不做 too-short/filler-only(一个词的合法钩子会被误伤)。
@@ -105,6 +109,11 @@ export interface HookCandidate {
   teaser?: string;
   /** 开场句出口(stage1Hook)读这个字段:片段第一句的逐字原文。 */
   hook?: string;
+  /**
+   * 片段正文(stage1Hook 的可选上下文):用来判这份转写稿自己的句首大小写
+   * 规范。开场句是**逐字引文**,大小写不是模型的选择——详见 sentenceCasedOf。
+   */
+  clipText?: string;
   angle?: HookAngleId;
 }
 
@@ -341,8 +350,37 @@ function hasAnchor(text: string, lang: AppLang): boolean {
   return raw.slice(1).some((t) => /^[A-ZÇĞİÖŞÜ][\p{L}]+$/u.test(t) || (/^[A-ZÇĞİÖŞÜ]{2,}$/u.test(t) && raw.indexOf(t) > 0));
 }
 
-/** 开场句是不是"还没开始":填充词起句、碎片、纯口头语。 */
-function hookOpeningCodes(text: string, lang: AppLang): { codes: HookWarnCode[]; notes: string[] } {
+/**
+ * 这份转写稿自己用不用句首大写?返回 undefined = 判不了(没有片段文本),
+ * 调用方沿用旧口径。
+ *
+ * 为什么要它:开场句是**逐字引文**——模型不写它,只从稿里挑。所以「小写起句
+ * = 从句子中间切出来的碎片」这条推理只在稿子本身句首大写的稿里成立。实测
+ * 18 个项目里 15 个的片段文本 100% 小写开头(Whisper 的写法),这条规则于
+ * 是对整批开火:162 条 hook-fragment 里 122 条(75%)只因为小写命中,而那些
+ * 句子大多是完整的。误报的代价不只是噪声:开场句返工要求「弱点数量严格
+ * 变少」,小写稿里换哪句都还挂着一个 hook-fragment,返工因此永远采纳不了。
+ * 判定只看第一个字母(İ 的大写是它自己,小写是 i+组合点,不能用 toUpperCase
+ * 反推,这里的比较两个方向都成立才算大写)。
+ */
+function sentenceCasedOf(clipText: string | undefined): boolean | undefined {
+  // 片段的第一个「带字母的词」定规范:数字开头的片段(「15 telefonla…」)也是
+  // 句首大写稿,不能因为第一个字符是数字就判成小写稿。
+  const token = stripLead(clipText ?? "").split(/\s+/).find((t) => /\p{L}/u.test(t));
+  const first = token?.match(/\p{L}/u)?.[0];
+  if (!first) return undefined;
+  return first !== first.toLowerCase() && first === first.toUpperCase();
+}
+
+/**
+ * 开场句是不是"还没开始":填充词起句、碎片、纯口头语。
+ * `sentenceCased === false` 时跳过「小写起句」这条(该稿本来就不大写句首)。
+ */
+function hookOpeningCodes(
+  text: string,
+  lang: AppLang,
+  sentenceCased?: boolean
+): { codes: HookWarnCode[]; notes: string[] } {
   const codes: HookWarnCode[] = [];
   const notes: string[] = [];
   const head = fold(stripLead(text), lang);
@@ -360,7 +398,8 @@ function hookOpeningCodes(text: string, lang: AppLang): { codes: HookWarnCode[];
 
   const minUnits = lang === "zh" ? 6 : 4;
   const lead = stripLead(text);
-  if (lang !== "zh" && /^[a-zçğıöşü]/.test(lead)) codes.push("hook-fragment");
+  // 小写起句只在「稿子本身大写句首」的稿里才是碎片信号(见 sentenceCasedOf)
+  if (lang !== "zh" && sentenceCased !== false && /^[a-zçğıöşü]/.test(lead)) codes.push("hook-fragment");
   else if (countUnits(text, lang === "zh" ? "chars" : "words") < minUnits) codes.push("hook-fragment");
   else if (HOOK_TRAIL_CONNECTORS[lang].includes(tokens[tokens.length - 1])) codes.push("hook-fragment");
 
@@ -529,7 +568,7 @@ export function checkHookQuality(items: HookCandidate[], opts: { lang: AppLang; 
         if (FLAT_CLOSE_RE[lang].test(text)) codes.add("flat-close");
       }
       if (strengthOnHook) {
-        const opened = hookOpeningCodes(text, lang);
+        const opened = hookOpeningCodes(text, lang, sentenceCasedOf(item.clipText));
         for (const c of opened.codes) codes.add(c);
         notes.push(...opened.notes);
       }

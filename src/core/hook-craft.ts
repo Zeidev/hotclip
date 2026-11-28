@@ -207,6 +207,36 @@ const BANNED_SHAPES: Record<AppLang, string[]> = {
   ],
 };
 
+/**
+ * 陈述句改缺口:实测 243 条真实标题里 207 条没有任何「缺口」标记——其中不少
+ * 仍然能打(「烧了四十九万美元」),但整整一批都是把发生的事平铺一遍,读者没有
+ * 要补的空。与其加一条会误伤好标题的硬判据(见 hook-quality 的取舍原则),不如
+ * 把「怎么凭空加缺口」写成三种可执行的改法,交给生成端。
+ */
+const GAP_MOVES: Record<AppLang, string[]> = {
+  zh: [
+    "【把陈述句改成缺口】只报事实的标题等于新闻条目:读者读完没有要补的空。三种加缺口的改法(只能用片里真有的内容):",
+    "1. 说代价、藏原因:把「亏了不少」写成「三小时,十万没了,我没走」——结果摆出来,原因留给片子。",
+    "2. 摆两件不该同时成立的事:「他很有钱」→「账户里只剩 12 元,他还说自己很有钱」。",
+    "3. 用片里的原话顶替概括:「聊创业的难处」→「『我连房租都交不出来』,他还开着两家店」。",
+    "改完再问一句:读者会不会想问「为什么」或者「后来呢」?不会,就还是陈述句,继续改。",
+  ],
+  tr: [
+    "【Düz cümleyi boşluğa çevir】 Yalnız olanı anlatan başlık haber başlığıdır: okuyanda kapatacak bir boşluk kalmaz. Boşluğu üç yoldan aç (hepsi sadece klipte gerçekten olanla):",
+    "1. Bedeli söyle, sebebi sakla: \"epey kaybettim\" yerine \"üç saatte yüz bin gitti, kalkmadım\" — sonuç ortada, sebep klipte kalsın.",
+    "2. Aynı anda doğru olamayacak iki şeyi yan yana koy: \"adam zengin\" yerine \"hesabında 12 lira kalmış, hâlâ zenginim diyor\".",
+    "3. Özet yerine klipteki cümleyi koy: \"girişimciliğin zorluklarını anlattı\" yerine \"«kirayı bile çıkaramıyorum» diyor, iki dükkânı var\".",
+    "Yazdıktan sonra sor: izleyici \"neden\" ya da \"peki sonra?\" diye sorar mı? Sormuyorsa hâlâ düz cümledir, devam et.",
+  ],
+  en: [
+    "【Turn a statement into a gap】 A title that only reports what happened is a news item: the reader has nothing left to close. Three ways to open the gap (using only what the clip really has):",
+    "1. State the cost, withhold the cause: \"I lost a fair bit\" becomes \"three hours, a hundred grand gone, I stayed\" — outcome on the table, reason left to the clip.",
+    "2. Put two things side by side that cannot both be true: \"he is rich\" becomes \"12 lira left in the account, he still calls himself rich\".",
+    "3. Use the clip's own line instead of a summary: \"he talked about how hard startups are\" becomes \"“I cannot even cover rent” — and he runs two shops\".",
+    "Then ask: would a reader want to ask \"why\" or \"what happened next\"? If not, it is still a statement — keep working.",
+  ],
+};
+
 /** 自检一行:交答案前的最后一道自我审稿。 */
 const SELF_CHECK: Record<AppLang, string> = {
   zh: "先想三个不同机制的标题,挑最强的那条交上去;把你写的那条念一遍——听起来像新闻标题或目录条目,就重写。",
@@ -268,6 +298,7 @@ function buildSection(lang: AppLang): string {
     `\n\n${HEADING[lang]}`,
     ...PRINCIPLES[lang],
     REQUIRED_PARTS[lang],
+    ...GAP_MOVES[lang],
     SECTION_HEADER[lang],
     ...HOOK_MECHANICS.map((m, i) => mechanicLine(lang, m, i)),
     BANNED_SHAPE_HEADER[lang],
@@ -298,4 +329,20 @@ const ON_SCREEN: Record<AppLang, string> = {
  */
 export function onScreenHookRules(lang: AppLang): string {
   return ON_SCREEN[lang];
+}
+
+/**
+ * 「从稿里挑哪一句」的判据(开场句返工 hookFix、片头预告 coldOpenQuote 共用)。
+ * 这几条不是怎么写,而是怎么**挑**:文本本身是逐字引文,模型唯一能错的地方是
+ * 挑错句子。实测的错法就三种——挑到靠上文才成立的句子、挑到半句、挑到开场句
+ * (片头预告挑开场句等于重播)。
+ */
+const PICK_LINE: Record<AppLang, string> = {
+  zh: "【从稿里挑哪一句】① 单独成立:句首不能是「所以/因为/那个/这不」这类要靠上文的词;② 收在爆点上:数字、反差、代价、认错放在句子最后,别让最弱的信息占住尾巴;③ 自带拉动力:问句、数字、反常识、代价、直接点名观众,至少占一个;④ 逐字引用,一句为限,太长就截到爆点为止(约 10-12 个词);⑤ 片头预告挑的是开场句**之后**那句最炸的,开场句本身已经承担钩子就留空。",
+  tr: "【Hangi cümleyi seçmeli】 1 Kendi başına kurulmuş olsun: başında \"o yüzden / çünkü / yani / bu da\" gibi önceki cümleye bağlanan söz olmasın. 2 Vurucu kısım sonda olsun: sayı, karşıtlık, bedel ya da itiraf cümlenin sonuna gelsin; en zayıf bilgi kuyruğu tutmasın. 3 Çekim taşısın: soru, sayı, karşı-sezgi, bedel, izleyiciye doğrudan seslenme — en az biri. 4 Birebir alıntı, tek cümle; uzunsa vurucu yerde kes (yaklaşık 10-12 kelime). 5 Ön açılış için açılış cümlesinden **sonraki** en çarpıcı cümle seçilir; açılış cümlesi kancayı zaten taşıyorsa o alan boş kalır.",
+  en: "【Which line to pick】 (1) Stands alone: it must not open on a word that points backwards such as \"so / because / that is why / and this\". (2) Ends on the punch: the number, contrast, cost or confession goes last; never let the weakest detail hold the tail. (3) Carries pull: a question, a number, a counter-intuitive claim, a cost, or direct address to the viewer — at least one. (4) Verbatim, one sentence; if it runs long, cut at the punch (around 10-12 words). (5) For the pre-roll, take the strongest line **after** the opening sentence; leave it empty when the opening sentence already carries the hook.",
+};
+
+export function pickLineRules(lang: AppLang): string {
+  return PICK_LINE[lang];
 }
