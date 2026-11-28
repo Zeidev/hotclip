@@ -650,9 +650,15 @@ interface CardFonts {
   hook: string;
 }
 
+/** 卡片底板按字宽估出来的一单位像素数(见下)。 */
+const CARD_WIDTH_PER_UNIT = 0.56;
 /**
  * 展示字体每行能放多少宽度单位:可用宽度 ÷ 约 0.56 倍字号的字宽。
  * 标题卡和钩子卡的字号不同,所以行宽上限必须各自算,不能共用一个常数。
+ *
+ * 这里**不**减底板内边距:0.56 已经比实际墨迹宽约两成,底板宽度是拿它算的,
+ * 再减一遍内边距等于把卡片压窄两层(实测会把一句 39 字的钩子顶成三行独词塔)。
+ * 底板本身在 cardWidth 里夹到安全边距以内,所以文字不会顶出画幅。
  *
  * 0.56 是量出来的(ffmpeg drawtext 在 100px 上画真实土耳其句子,再数墨迹列宽):
  * Montserrat ExtraBold 0.53 / Noto Sans 0.50 / Source Han 排拉丁 0.62;CJK 一字两单位
@@ -660,19 +666,24 @@ interface CardFonts {
  */
 function cardWrapUnits(layout: AssLayout, size: number): number {
   const usable = layout.playResX - layout.marginH * 2;
-  return Math.max(12, Math.floor(usable / (size * 0.56)));
+  return Math.max(12, Math.floor(usable / (size * CARD_WIDTH_PER_UNIT)));
 }
 
 /**
- * 入场:标题轻顶入(97%→100%),钩子带一点过冲的弹入(92%→104%→100%)。
- * `\fs` 必须写在入场标签里、字号覆盖放在最前,不然 Style 里的字号会盖掉自适应结果。
+ * 卡片入场:标题轻顶入(97%→100%),钩子带一点过冲的弹入(92%→104%→100%)。
+ * 底板形状与文字共用同一段动画:形状绕自己的中心缩放,和文字的缩放叠在一起。
  */
-function titleIntro(size: number): string {
-  return `{\\fs${size}\\fad(280,340)\\fscx97\\fscy97\\t(0,360,\\fscx100\\fscy100)}`;
+function cardAnim(kind: "title" | "hook"): string {
+  return kind === "title"
+    ? "\\fad(280,340)\\fscx97\\fscy97\\t(0,360,\\fscx100\\fscy100)"
+    : "\\fad(200,320)\\fscx92\\fscy92\\t(0,240,\\fscx104\\fscy104)\\t(240,420,\\fscx100\\fscy100)";
 }
-/** `anchor` 非空时用 \an8\pos 把钩子卡钉在装饰条正下方(见下方 hookTop)。 */
-function hookIntro(size: number, anchor = ""): string {
-  return `{\\fs${size}${anchor}\\fad(200,320)\\fscx92\\fscy92\\t(0,240,\\fscx104\\fscy104)\\t(240,420,\\fscx100\\fscy100)}`;
+/**
+ * 卡片文字的标签串。`\fs` 必须排在最前:不然 Style 里的固定字号会盖掉卡片自适应
+ * 算出来的字号。`top` 是文字块顶边(在底板内边距之内),`cx` 是画幅中线。
+ */
+function cardTextTag(size: number, anim: string, top: number, cx: number): string {
+  return `{\\fs${size}${anim}\\an8\\pos(${Math.round(cx)},${Math.round(top)})}`;
 }
 
 /**
@@ -717,60 +728,109 @@ function shrinkToLines(
   }
 }
 
-/** 品牌色胶囊装饰条(纯 \p1 绘图,没有字形,不需要字体覆盖)。 */
-function accentBarEvent(layout: AssLayout, y: number, accentInline: string, fade: string): string {
-  const { halfW, halfH, radius } = accentBarGeometry(layout);
-  return `{\\an5\\pos(${Math.round(layout.playResX / 2)},${Math.round(y)})${fade}\\p1\\bord0\\shad0\\1c${accentInline}}${roundedRectPath(halfW, halfH, radius)}{\\p0}`;
-}
-
 /**
  * Display-card geometry. The title and the hook are set in the display face
  * (heavier than the caption face), so their size, box padding and letter
  * spacing are their own — a card that reused caption metrics read as a
  * caption line, not as a card.
+ *
+ * 底板不再交给 libass 的 `BorderStyle=3`:那个是**逐行**画框,而行距里不含边框,
+ * 所以两行卡的框互相压 2×pad(本机实测 32px),看上去像两个叠在一起的方块。
+ * 现在一张卡 = 我们自己画的圆角底板 + 贴在底板下沿的品牌色脚条,一张卡一个形状组。
  */
 const TITLE_SIZE_FACTOR = 0.9;
 const HOOK_SIZE_FACTOR = 1.28;
-const TITLE_BOX_PAD = 16;
-const HOOK_BOX_PAD = 20;
-/** 卡片与装饰条之间、装饰条与下一张卡之间的留白(脚本像素):整块要读成一个卡片组。 */
+/** 底板的侧/上下内边距与圆角按字号取比例:大卡片配固定的小内边距会显得勒紧。 */
+const CARD_PAD_X_FACTOR = 0.44;
+const CARD_PAD_Y_FACTOR = 0.3;
+const CARD_RADIUS_FACTOR = 0.24;
+/** 品牌色脚条高度(字号比例):它是卡片的「脚」,不是一条独立的装饰线。 */
+const CARD_FOOT_FACTOR = 0.15;
+/** 卡片与下一张卡之间的留白(脚本像素):整块要读成一个卡片组。 */
 const ACCENT_GAP = 30;
 /** 为少排一行,字号最多让到这个比例;再小就不划算,宁可多一行。 */
 const COMFORT_SIZE_FACTOR = 0.85;
 /** 标题字距(脚本像素):展示字体排小标题时拉开一点更「卡片」 */
 const TITLE_LETTER_SPACING = 3;
-/** libass 行高约为字号的 1.2~1.25 倍:底牌高度要算得出来,好把装饰条锚在牌下方。 */
-const LINE_HEIGHT_FACTOR = 1.25;
-/** 底牌颜色:比旧版实一点(旧 0x73 ≈ 55% 不透明)——大字在花哨画面上压得住。 */
-const PLATE_COLOR = "&H66000000";
+const HOOK_LETTER_SPACING = 1;
+/**
+ * libass 的行距按字体的 typo 度量算,本机实测就是 **1.00 × 字号**(Montserrat 与
+ * Source Han 都是):原先写的 1.25 让底板高度多算了一层,脚条于是漂在底板下方
+ * 80px 处,看着像一条没人要的横线。
+ */
+const LINE_HEIGHT_FACTOR = 1;
+/** 底板填充:60% 不透明黑(与旧 BorderStyle=3 的 &H66 同色)。 */
+const PLATE_FILL = "\\1c&H000000&\\1a&H66&";
+/** 卡片文字描边:底板上一圈细描边只为兜住字缘(底板负责压住花哨画面)。 */
+const CARD_TEXT_OUTLINE = 3;
 
-/** 底牌上方/下方那道品牌色胶囊的几何:宽度随画幅,圆头由半径决定。 */
-function accentBarGeometry(layout: AssLayout): { halfW: number; halfH: number; radius: number } {
-  const halfH = Math.max(4, Math.round(layout.playResX * 0.0045));
-  return { halfW: Math.round(layout.playResX * 0.06), halfH, radius: halfH };
+function cardPadX(size: number): number {
+  return Math.max(14, Math.round(size * CARD_PAD_X_FACTOR));
+}
+function cardPadY(size: number): number {
+  return Math.max(12, Math.round(size * CARD_PAD_Y_FACTOR));
+}
+function cardRadius(size: number): number {
+  return Math.max(6, Math.round(size * CARD_RADIUS_FACTOR));
+}
+function cardFootHeight(size: number): number {
+  return Math.max(6, Math.round(size * CARD_FOOT_FACTOR));
 }
 
-/** 圆角矩形路径(\p1 绘图坐标,原点在中心);四角用 0.5523r 的贝塞尔近似。 */
-function roundedRectPath(halfW: number, halfH: number, radius: number): string {
-  const r = Math.min(radius, halfW, halfH);
-  const k = Math.round(r * 0.5523);
-  const [x, y] = [halfW, halfH];
-  return [
-    `m ${-(x - r)} ${-y}`,
-    `l ${x - r} ${-y}`,
-    `b ${x - r + k} ${-y} ${x} ${-(y - r + k)} ${x} ${-(y - r)}`,
-    `l ${x} ${y - r}`,
-    `b ${x} ${y - r + k} ${x - r + k} ${y} ${x - r} ${y}`,
-    `l ${-(x - r)} ${y}`,
-    `b ${-(x - r + k)} ${y} ${-x} ${y - r + k} ${-x} ${y - r}`,
-    `l ${-x} ${-(y - r)}`,
-    `b ${-x} ${-(y - r + k)} ${-(x - r + k)} ${-y} ${-(x - r)} ${-y}`,
-  ].join("");
+/** 一行文字的估算宽度(脚本像素):宽度单位 × 字宽 + 字距。0.56 是保守上界。 */
+function lineWidthPx(line: string, size: number, spacing: number): number {
+  return widthUnits(line) * size * CARD_WIDTH_PER_UNIT + Math.max(0, Array.from(line).length - 1) * spacing;
+}
+/** 底板宽度:取最宽的一行,再外扩左右内边距(所以文字永远在底板里)。 */
+function cardWidth(wrapped: string, size: number, spacing: number, layout: AssLayout): number {
+  const widest = Math.max(...wrapped.split("\\N").map((line) => lineWidthPx(line, size, spacing)));
+  const plate = Math.round(widest) + cardPadX(size) * 2;
+  // 0.56 是上界,底板通常比墨迹宽;真到最宽一档时宁可让内边距变窄,也不能顶出安全边距
+  return Math.min(plate, layout.playResX - layout.marginH * 2);
+}
+/** 底板高度:行数 × 行高 + 上下内边距。 */
+function cardHeight(lines: number, size: number): number {
+  return Math.round(lines * size * LINE_HEIGHT_FACTOR) + cardPadY(size) * 2;
 }
 
-/** 底牌高度估算:行数 × 行高 + 上下内边距。装饰条靠它锚在牌的外侧。 */
-function cardBlockHeight(size: number, lines: number, pad: number): number {
-  return Math.round(lines * size * LINE_HEIGHT_FACTOR) + pad * 2;
+/**
+ * 圆角矩形路径:坐标是**正的**(0..w、0..h),四角半径各给一个——底板用上方两角、
+ * 脚条用下方两角,两张拼起来才是一条无缝的卡片边。四角用 0.5523r 的贝塞尔近似。
+ */
+function roundedRectPath(w: number, h: number, radii: [number, number, number, number]): string {
+  const clamp = (r: number): number => Math.max(0, Math.round(Math.min(r, w / 2, h / 2)));
+  const [tl, tr, br, bl] = radii.map(clamp) as [number, number, number, number];
+  const k = (r: number): number => Math.round(r * 0.5523);
+  const seg: string[] = [`m ${tl} 0`, `l ${w - tr} 0`];
+  if (tr) seg.push(`b ${w - tr + k(tr)} 0 ${w} ${tr - k(tr)} ${w} ${tr}`);
+  seg.push(`l ${w} ${h - br}`);
+  if (br) seg.push(`b ${w} ${h - br + k(br)} ${w - br + k(br)} ${h} ${w - br} ${h}`);
+  seg.push(`l ${bl} ${h}`);
+  if (bl) seg.push(`b ${bl - k(bl)} ${h} 0 ${h - bl + k(bl)} 0 ${h - bl}`);
+  seg.push(`l 0 ${tl}`);
+  if (tl) seg.push(`b 0 ${tl - k(tl)} ${tl - k(tl)} 0 ${tl} 0`);
+  return seg.join("");
+}
+
+/**
+ * 画一个形状(底板/脚条):\p1 绘图,无形字,不需要字体覆盖。
+ *
+ * 路径必须是正坐标:libass 把绘图路径从「笔位」原样画出来,而笔位是
+ * `pos − 包围盒/2`(本机实测:\an5\pos(540,300) 上一条 −100..100 的横线画在
+ * 340..538,整块左移 100px)。负坐标不被计入对齐,正坐标才让形状真的落在
+ * `\an5\pos` 的中心上。
+ */
+function cardShape(
+  cx: number,
+  cy: number,
+  w: number,
+  h: number,
+  radii: [number, number, number, number],
+  fill: string,
+  anim: string
+): string {
+  const path = roundedRectPath(w, h, radii);
+  return `{\\an5\\pos(${Math.round(cx)},${Math.round(cy)})${anim}\\p1\\bord0\\shad0${fill}}${path}{\\p0}`;
 }
 
 function assHeader(style: CaptionStyle, layout: AssLayout, fonts: CardFonts, highlightHex?: string): string[] {
@@ -808,13 +868,13 @@ function assHeader(style: CaptionStyle, layout: AssLayout, fonts: CardFonts, hig
     "[V4+ Styles]",
     "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
     `Style: Caption,${fonts.caption},${fontSize},${primary},${WHITE_COLOR},${OUTLINE_COLOR},&H7F000000,-1,0,0,0,100,100,0,0,1,${outline},${shadow},2,${layout.marginH},${layout.marginH},${captionMarginV},1`,
-    // 标题卡:展示字体 + 不透明底牌(BorderStyle=3),字距拉开一点当小标题排版;
-    // 底牌颜色两边都写,libass 各版本取的是哪一路都能压住(旧版写 &H73)。
-    `Style: Title,${fonts.title},${titleSize},${WHITE_COLOR},${WHITE_COLOR},${PLATE_COLOR},${PLATE_COLOR},-1,0,0,0,100,100,${TITLE_LETTER_SPACING},0,3,${TITLE_BOX_PAD},0,8,${layout.marginH},${layout.marginH},${titleMarginV(layout)},1`,
-    // 开场钩子:品牌色大字压在深底牌上,上三分之一(Alignment 8 + 大 MarginV)
-    `Style: Hook,${fonts.hook},${hookSize},${highlight},${WHITE_COLOR},${PLATE_COLOR},${PLATE_COLOR},-1,0,0,0,100,100,1,0,3,${HOOK_BOX_PAD},0,8,${layout.marginH},${layout.marginH},${hookMarginV(layout)},1`,
-    // 装饰条:纯绘图,不用字形;Alignment 与边距都被 \an5\pos 覆写
-    `Style: Accent,${fonts.title},${titleSize},${WHITE_COLOR},${WHITE_COLOR},&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,5,0,0,0,1`,
+    // 标题卡:展示字体 + 我们自己画的底板(BorderStyle=1,底板是 Card 轨上的形状);
+    // 字距拉开一点当小标题排版,细描边只用来兜住字缘
+    `Style: Title,${fonts.title},${titleSize},${WHITE_COLOR},${WHITE_COLOR},${OUTLINE_COLOR},${WHITE_COLOR},-1,0,0,0,100,100,${TITLE_LETTER_SPACING},0,1,${CARD_TEXT_OUTLINE},0,8,${layout.marginH},${layout.marginH},${titleMarginV(layout)},1`,
+    // 开场钩子:品牌色大字压在深底板上,上三分之一(位置由 \an8\pos 覆写)
+    `Style: Hook,${fonts.hook},${hookSize},${highlight},${WHITE_COLOR},${OUTLINE_COLOR},${WHITE_COLOR},-1,0,0,0,100,100,${HOOK_LETTER_SPACING},0,1,${CARD_TEXT_OUTLINE},0,8,${layout.marginH},${layout.marginH},${hookMarginV(layout)},1`,
+    // 卡片形状轨:纯绘图(底板/脚条),不用字形;对齐与边距都被 \an5\pos 覆写
+    `Style: Card,${fonts.title},${titleSize},${WHITE_COLOR},${WHITE_COLOR},&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,5,0,0,0,1`,
     // 双语译文轨:小号白字,主字幕块正下方(整句级,不参与卡拉OK)
     `Style: Trans,${fonts.caption},${transFontSize(layout)},${WHITE_COLOR},${WHITE_COLOR},${OUTLINE_COLOR},&H7F000000,-1,0,0,0,100,100,0,0,1,${Math.max(2, layout.outline - 1)},0,2,${layout.marginH},${layout.marginH},${transMarginV(layout)},1`,
     // AIGC 显式标识:左上角半透明小字(Alignment 7;避开右上角默认水印位)
@@ -1158,20 +1218,28 @@ export function buildCaptionAss(
   const highlightHex = isValidHex(options.highlightHex) ? options.highlightHex : undefined;
   const accent = hexToAssInline(highlightHex ?? DEFAULT_HIGHLIGHT_HEX) ?? EMBER_INLINE;
   const events: string[] = [];
-  /** 有标题卡时,钩子卡要接在装饰条下方;否则仍旧按 Style 的固定 MarginV 悬在上三分之一。 */
+  /** 有标题卡时,钩子卡要接在标题卡下方;否则仍旧按 Style 的固定 MarginV 悬在上三分之一。 */
   let hookTop: number | undefined;
+  const cx = layout.playResX / 2;
 
   if (titleText && options.titleCard) {
     const tc = options.titleCard;
     // 真实标题 p90 45 字符:字号先按卡片尺寸给,排不下就自动缩,绝不越出画幅
     const fit = fitCard(titleText, layout, Math.round(layout.fontSize * TITLE_SIZE_FACTOR), 2, 0.7);
     const lines = fit.wrapped.split("\\N").length;
-    // 卡下沿外侧的品牌色胶囊:锚在底牌下方,不随行数压到文字
-    const barY = titleMarginV(layout) + cardBlockHeight(fit.size, lines, TITLE_BOX_PAD) + ACCENT_GAP;
-    hookTop = barY + ACCENT_GAP;
+    const w = cardWidth(fit.wrapped, fit.size, TITLE_LETTER_SPACING, layout);
+    const h = cardHeight(lines, fit.size);
+    const foot = cardFootHeight(fit.size);
+    const radius = cardRadius(fit.size);
+    const top = titleMarginV(layout);
+    const anim = cardAnim("title");
+    hookTop = top + h + foot + ACCENT_GAP;
     events.push(
-      `Dialogue: 0,${toAssTime(0)},${toAssTime(tc.durationSec)},Accent,,0,0,0,,${accentBarEvent(layout, barY, accent, "\\fad(280,340)")}`,
-      `Dialogue: 1,${toAssTime(0)},${toAssTime(tc.durationSec)},Title,,0,0,0,,${titleIntro(fit.size)}${fit.wrapped}`
+      // 底板:上方两角圆、下方两角方——脚条接在它下沿,拼接处不留缝
+      `Dialogue: 0,${toAssTime(0)},${toAssTime(tc.durationSec)},Card,,0,0,0,,${cardShape(cx, top + h / 2, w, h, [radius, radius, 0, 0], PLATE_FILL, anim)}`,
+      // 品牌色脚条:贴在底板下沿(上移 1px 盖住接缝),下方两角才圆
+      `Dialogue: 0,${toAssTime(0)},${toAssTime(tc.durationSec)},Card,,0,0,0,,${cardShape(cx, top + h - 1 + foot / 2, w, foot + 1, [0, 0, radius, radius], `\\1c${accent}`, anim)}`,
+      `Dialogue: 1,${toAssTime(0)},${toAssTime(tc.durationSec)},Title,,0,0,0,,${cardTextTag(fit.size, anim, top + cardPadY(fit.size), cx)}${fit.wrapped}`
     );
   }
 
@@ -1180,13 +1248,16 @@ export function buildCaptionAss(
     const hk = options.openingHook;
     // 真实钩子 p50 39 / p90 55 字符,三行以内让字号自己让位
     const fit = fitCard(hookText, layout, Math.round(layout.fontSize * HOOK_SIZE_FACTOR), 3, 0.6);
-    // 装饰条只在标题卡下沿留一条:钩子上方再放一条会变成两道同色的短线,读起来像出错
-    const anchor =
-      hookTop === undefined
-        ? ""
-        : `\\an8\\pos(${Math.round(layout.playResX / 2)},${Math.round(hookTop)})`;
+    const lines = fit.wrapped.split("\\N").length;
+    const w = cardWidth(fit.wrapped, fit.size, HOOK_LETTER_SPACING, layout);
+    const h = cardHeight(lines, fit.size);
+    const radius = cardRadius(fit.size);
+    // 有标题卡就接在它下面,没有就按 Style 的固定位置(上三分之一)悬着
+    const top = hookTop ?? hookMarginV(layout);
+    const anim = cardAnim("hook");
     events.push(
-      `Dialogue: 2,${toAssTime(0)},${toAssTime(hk.durationSec)},Hook,,0,0,0,,${hookIntro(fit.size, anchor)}${fit.wrapped}`
+      `Dialogue: 0,${toAssTime(0)},${toAssTime(hk.durationSec)},Card,,0,0,0,,${cardShape(cx, top + h / 2, w, h, [radius, radius, radius, radius], PLATE_FILL, anim)}`,
+      `Dialogue: 2,${toAssTime(0)},${toAssTime(hk.durationSec)},Hook,,0,0,0,,${cardTextTag(fit.size, anim, top + cardPadY(fit.size), cx)}${fit.wrapped}`
     );
   }
 

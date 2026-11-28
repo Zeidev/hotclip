@@ -266,11 +266,11 @@ describe("title card", () => {
     const ass = buildCaptionAss([], 0, VERTICAL_LAYOUT, "karaoke", {
       titleCard: { text: "标题", durationSec: 5 },
     });
-    // 标题卡 + 卡片下方那条品牌色装饰条
+    // 底板 + 底板下沿的品牌色脚条 + 标题文字 = 三个事件
     const events = ass.match(/^Dialogue:/gm) ?? [];
-    expect(events).toHaveLength(2);
+    expect(events).toHaveLength(3);
     expect(ass).toMatch(/^Dialogue: 1,.*,Title,/m);
-    expect(ass).toMatch(/^Dialogue: 0,.*,Accent,/m);
+    expect(ass.match(/^Dialogue: 0,.*,Card,/gm)).toHaveLength(2);
   });
 });
 
@@ -310,22 +310,28 @@ describe("opening hook", () => {
     expect(hookLine).toContain("\\N");
   });
 
-  it("anchors the hook under the accent bar when a title card is present", () => {
+  it("gives the hook its own plate under the title card", () => {
     const withTitle = buildCaptionAss([w("你", 0, 1)], 0, VERTICAL_LAYOUT, "karaoke", {
       titleCard: { text: "标题", durationSec: 12 },
       openingHook: { text: "钩子句", durationSec: 2.2 },
     });
     const hookLine = withTitle.split("\n").find((l) => l.includes(",Hook,")) ?? "";
     expect(hookLine).toContain(`\\an8\\pos(${Math.round(VERTICAL_LAYOUT.playResX / 2)},`);
-    // 只有一张装饰条:钩子上方再来一条会读成两道短线
-    expect(withTitle.match(/,Accent,,/g)).toHaveLength(1);
+    // 标题底板 + 脚条 + 钩子底板:钩子不再借用标题那条线
+    const cards = withTitle.split("\n").filter((l) => l.includes(",Card,"));
+    expect(cards).toHaveLength(3);
+    const ys = cards.map((l) => Number(/\\pos\(\d+,(\d+)\)/.exec(l)?.[1] ?? 0));
+    expect(ys[2]).toBeGreaterThan(ys[0]);
+    expect(ys[2]).toBeGreaterThan(ys[1]);
+    // 脚条紧贴底板下沿,不是浮在下面的独立横线
+    expect(ys[1] - ys[0]).toBeLessThan(160);
 
     const hookOnly = buildCaptionAss([w("你", 0, 1)], 0, VERTICAL_LAYOUT, "karaoke", {
       openingHook: { text: "钩子句", durationSec: 2.2 },
     });
     const hookOnlyLine = hookOnly.split("\n").find((l) => l.includes(",Hook,")) ?? "";
-    expect(hookOnlyLine).not.toContain("\\pos(");
-    expect(hookOnly).not.toContain(",Accent,,");
+    expect(hookOnlyLine).toContain("\\an8\\pos(");
+    expect(hookOnly.match(/,Card,,/g)).toHaveLength(1);
   });
 });
 
