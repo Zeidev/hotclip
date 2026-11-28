@@ -27,6 +27,7 @@ import {
   type PromptLang,
   momentSystemPrompt,
   buildMomentPrompt,
+  untitledTitle,
 } from "./prompt";
 import { resolveSelection, type RawSelection, type RawPart } from "./match";
 import { prefilterTranscript } from "./prefilter";
@@ -50,6 +51,7 @@ import { LLM_LOCAL_TIMEOUT_MS, LLM_REMOTE_TIMEOUT_MS, LlmTransportError, llmRequ
 import { genrePreset, normalizeGenreId, type EvidenceClass } from "../genre";
 import { normalizeMaxClips, normalizePromptLang } from "../../shared/detection-options";
 import {
+  fitMomentToSpeech,
   fuseMoments,
   shouldRunMoments,
   speechRatio,
@@ -57,6 +59,7 @@ import {
   topMoments,
   type SignalMoment,
 } from "./moments";
+import { completeUtteranceTail } from "./complete";
 
 /**
  * 时长档过滤界:目标范围外放容差(下 0.5×/上 1.5×)——LLM 轻微超标的候选
@@ -259,7 +262,10 @@ export async function chatComplete(
       if (dropThinking) includeThinkingParam = false;
     }
   }
-  if (first.content) return first.content;
+  // 结构化调用撞上输出预算时拿到的是**半份 JSON**:原样返回,解析层必然失败,
+  // 而 JSON 重试用的是同一份预算、会撞在同一处(实测:6 条复评就要 3900/4000 token)。
+  // 当成"没拿到结果"处理,交给下面的放大预算重试一次。
+  if (first.content && !(json && first.finishReason === "length")) return first.content;
   if (first.reasoning && first.finishReason !== "length") return first.reasoning;
   // 大预算重试自身的报错(比如超过模型输出上限的 400)不覆盖「空响应」这个
   // 更准的诊断;用户主动取消照常中断
@@ -347,7 +353,7 @@ export function parseParts(raw: unknown): RawPart[] | undefined {
 }
 
 /** Parse + validate the LLM's clips JSON into RawSelections (drops malformed rows). */
-export function parseSelections(content: string): RawSelection[] {
+export function parseSelections(content: string, lang: PromptLang = "en"): RawSelection[] {
   let parsed: unknown;
   try {
     parsed = JSON.parse(extractJson(content));
@@ -367,7 +373,7 @@ export function parseSelections(content: string): RawSelection[] {
     if (!quoteStart && !Number.isFinite(startSegmentId)) continue;
     out.push({
       parts: parseParts(r.parts),
-      title: String(r.title ?? "").trim() || "未命名片段",
+      title: String(r.title ?? "").trim() || untitledTitle(lang),
       hook: String(r.hook ?? "").trim(),
       coldOpenQuote: String(r.coldOpenQuote ?? "").trim() || undefined,
       score: Math.max(0, Math.min(100, Number(r.score) || 0)),
@@ -395,7 +401,7 @@ export interface RawMomentPick {
 }
 
 /** 解析信号通道的输出(畸形行丢弃)。 */
-export function parseMomentPicks(content: string): RawMomentPick[] {
+export function parseMomentPicks(content: string, lang: PromptLang = "en"): RawMomentPick[] {
   let parsed: unknown;
   try {
     parsed = JSON.parse(extractJson(content));
@@ -412,7 +418,7 @@ export function parseMomentPicks(content: string): RawMomentPick[] {
     if (!Number.isFinite(momentId)) continue;
     out.push({
       momentId,
-      title: String(r.title ?? "").trim() || "未命名片段",
+      title: String(r.title ?? "").trim() || untitledTitle(lang),
       hook: String(r.hook ?? "").trim(),
       score: Math.max(0, Math.min(100, Number(r.score) || 0)),
       reason: String(r.reason ?? "").trim(),
@@ -459,7 +465,9 @@ export function momentsToCandidates(
       boundary: "signal",
       // 关键词可能来自画面描述而非原话,所以这里不做"必须在片内出现"的过滤
       keywords: p.keywords,
-      recommended: true,
+      // 没有说话就没有字幕可配:这种候选一律不进推荐(窗口已按说话收拢,
+      // 这里是最后一道防线——空片从来没有资格排在有内容的候选前面)
+      recommended: text.trim().length > 0,
       reviewNote: "",
       signalEvidence: m.evidence,
     });
@@ -792,8 +800,15 @@ export const MAX_STAGE1_PASSES = 4;
 export const MIN_WINDOW_SEGMENTS = 8;
 /** 在途 LLM 请求上限(与 prefilter 的 PREFILTER_CONCURRENCY 同一思路)。 */
 export const LLM_PARALLEL = 2;
-/** stage-2 每批复评多少条:单批输出必须留在 MAX_TOKENS 之内,40 条不能挤进一次调用。 */
-export const REVIEW_BATCH = 12;
+/**
+ * stage-2 每批复评多少条:单批输出必须留在 MAX_TOKENS(4000)之内。
+ *
+ * 实测(2026-11,真实端点 + 6 条真实候选):复评一条约 650 token——四维各带一句
+ * 理由,加上 payoff/teaser/titleFix/note,比注释里老估的 200-250 高得多。12 条一批
+ * 需要约 7800 token,必然被 max_tokens 截断成半份 JSON,整批复评 fail-open 掉,
+ * 用户看到的是「一条都不可发布」。5 条 ≈ 3300 token,留出余量。
+ */
+export const REVIEW_BATCH = 5;
 
 export interface Stage1Plan {
   windows: TranscriptSegment[][];
@@ -884,7 +899,7 @@ export async function detectHighlights(
   if (prefilter?.baseUrl && prefilter.model) {
     onStage?.("prefilter");
     const local: LlmConfig = { baseUrl: prefilter.baseUrl, apiKey: "ollama", model: prefilter.model };
-    const outcome = await prefilterTranscript(transcript, local, chatComplete, signal).catch((e) => {
+    const outcome = await prefilterTranscript(transcript, local, chatComplete, signal, lang).catch((e) => {
       // 上游主动取消要中断整个检测;其余错误回退全文
       if (signal?.aborted) throw e;
       return null;
@@ -919,7 +934,7 @@ export async function detectHighlights(
               lang
             )
           : buildHighlightPrompt(promptTranscript, limit, signals, undefined, lang),
-        parseSelections,
+        (content) => parseSelections(content, lang),
         signal
       )
     ),
@@ -939,7 +954,24 @@ export async function detectHighlights(
     // Imported subtitles carry real cue times but estimated word times: a cut
     // snapped to such a word can land mid-sentence. Snap only short hops to the
     // cue boundary; cuts with real word timings are untouched.
-    const bounded = snapSelectionToCues(transcript, resolved);
+    const snappedToCues = snapSelectionToCues(transcript, resolved);
+    // 尾部补齐:导入字幕里一句话常被切成好几个 kutu,切在 kutu 尾=最后一句只
+    // 剩一半。多段拼接不补——各段的尾本来就是 LLM 挑的完整意思。
+    const bounded =
+      (snappedToCues.pieces?.length ?? 0) > 1
+        ? snappedToCues
+        : (() => {
+            const tail = completeUtteranceTail(transcript, snappedToCues.endSec, {
+              capSec: snappedToCues.startSec + hi,
+            });
+            return tail.extendedSec <= 0
+              ? snappedToCues
+              : {
+                  ...snappedToCues,
+                  endSec: tail.endSec,
+                  text: textInRange(transcript, snappedToCues.startSec, tail.endSec),
+                };
+          })();
     // 时长按「成片时长」算:多段拼接是各段之和,不是跨度(跨度可能有十几分钟)
     const dur = clipDurationSec(bounded);
     if (dur < lo || dur > hi) continue;
@@ -1008,7 +1040,12 @@ export async function detectHighlights(
       .sort((a, b) => publishable(b) - publishable(a) || b.score - a.score)
       .slice(0, limit)
       .sort((a, b) => a.startSec - b.startSec);
-  const reviewable = kept.filter((c) => c.boundary !== "signal");
+  // 画面品类(跳舞/才艺/美食)的信号候选仍然不送复评:复评的四个维度全靠读
+  // 文本打分,拿它评一段跳舞必然全判死刑——那正是这条通道要救的品类。
+  // 但反应/对话品类里信号只负责「选窗口」,窗口里的话值不值得发复评有资格说话:
+  // 实测(漂流直播项目)不评就让一条空文本的信号候选以 99 分压过所有真实内容。
+  const reviewSignals = evidence !== "visual";
+  const reviewable = kept.filter((c) => reviewSignals || c.boundary !== "signal");
   if (reviewable.length === 0) return { candidates: finish(kept), funnel };
   const allReviewableIds = new Set(reviewable.map((c) => c.id));
   try {
@@ -1098,6 +1135,14 @@ export async function detectMoments(
       minSec: range.minSec,
       maxSec: range.maxSec,
     })
+      .map((m) => {
+        // 窗口里没人说话的"高能时刻"不是切片:收拢到说话区间,空了就丢
+        const fit = fitMomentToSpeech(transcript, m.startSec, m.endSec);
+        if (!fit) return null;
+        const endSec = Math.min(fit.endSec, fit.startSec + range.maxSec);
+        return endSec - fit.startSec >= range.minSec * 0.5 ? { ...m, startSec: fit.startSec, endSec } : null;
+      })
+      .filter((m): m is SignalMoment => m !== null)
   );
   if (moments.length === 0) return [];
 
@@ -1116,8 +1161,13 @@ export async function detectMoments(
       maxClips === undefined ? 4 : Math.min(normalizeMaxClips(maxClips), MOMENT_CHANNEL_MAX),
       lang
     ),
-    parseMomentPicks,
+    (content) => parseMomentPicks(content, lang),
     signal
   );
-  return momentsToCandidates(transcript, moments, picks);
+  return momentsToCandidates(transcript, moments, picks).map((c) => {
+    // 信号切点是热度曲线的,不是句子的:尾部同样要补齐到句子结束
+    const tail = completeUtteranceTail(transcript, c.endSec, { capSec: c.startSec + range.maxSec });
+    if (tail.extendedSec <= 0) return c;
+    return { ...c, endSec: tail.endSec, text: textInRange(transcript, c.startSec, tail.endSec) };
+  });
 }

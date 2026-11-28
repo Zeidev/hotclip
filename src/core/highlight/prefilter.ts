@@ -6,7 +6,7 @@
  */
 import type { Transcript, TranscriptSegment } from "../transcribe/types";
 import type { LlmConfig, FunnelStats } from "../../shared/api-types";
-import { isChineseTranscript } from "./prompt";
+import { promptLanguage, type PromptLang } from "./prompt";
 
 /** 全文低于这个字符数不启用漏斗——短稿直发云端反而更准更快。 */
 export const PREFILTER_MIN_CHARS = 3000;
@@ -114,17 +114,22 @@ export function funnelStats(full: Transcript, filtered: Transcript): FunnelStats
 }
 
 /** 初筛系统提示:任务窄、输出形状极简——小模型才啃得动。 */
-export function prefilterSystemPrompt(zh: boolean): string {
-  return zh
-    ? `你是短视频切片的初筛员。给你长视频逐句稿的一部分,格式每行 [句id] 内容。找出「可能剪成爆款切片」的句子区间:有冲突/悬念/金句/情绪爆发/反转/干货的地方。宁多勿漏——你圈出的区间会交给更强的模型精挑,漏掉的永远消失。每个区间 2~10 句。严格只输出 JSON:{"windows":[{"start":起始句id,"end":结束句id}]}。没有值得圈的就输出 {"windows":[]}。不要输出任何其他文字。`
-    : `You are a first-pass screener for short-video clipping. You get part of a long-video transcript, one line per sentence: [id] text. Mark sentence ranges that COULD become viral clips: conflict, suspense, quotable lines, emotional peaks, twists, dense insight. Over-include rather than miss — your ranges go to a stronger model for final picking; anything you skip is gone forever. Each range spans 2-10 sentences. Output STRICT JSON only: {"windows":[{"start":firstId,"end":lastId}]}. If nothing qualifies output {"windows":[]}. No other text.`;
+export function prefilterSystemPrompt(lang: PromptLang): string {
+  if (lang === "zh") {
+    return `你是短视频切片的初筛员。给你长视频逐句稿的一部分,格式每行 [句id] 内容。找出「可能剪成爆款切片」的句子区间:有冲突/悬念/金句/情绪爆发/反转/干货的地方。宁多勿漏——你圈出的区间会交给更强的模型精挑,漏掉的永远消失。每个区间 2~10 句。严格只输出 JSON:{"windows":[{"start":起始句id,"end":结束句id}]}。没有值得圈的就输出 {"windows":[]}。不要输出任何其他文字。`;
+  }
+  if (lang === "tr") {
+    return `Sen kısa video kesitlerinin ön eleyicisisin. Sana uzun bir videonun dökümünden bir parça veriliyor; her satır [cümleId] metin. "Viral kesit olabilecek" cümle aralıklarını işaretle: çatışma, merak, çarpıcı söz, duygu patlaması, ters köşe, yoğun bilgi. Eksik bırakmaktansa fazla işaretle — işaretlediğin aralıklar daha güçlü bir modele gidiyor, atladığın içerik bir daha geri gelmiyor. Her aralık 2-10 cümle olsun. SADECE JSON döndür: {"windows":[{"start":ilkCümleId,"end":sonCümleId}]}. İşaretlemeye değer bir şey yoksa {"windows":[]} döndür. Başka hiçbir metin yazma.`;
+  }
+  return `You are a first-pass screener for short-video clipping. You get part of a long-video transcript, one line per sentence: [id] text. Mark sentence ranges that COULD become viral clips: conflict, suspense, quotable lines, emotional peaks, twists, dense insight. Over-include rather than miss — your ranges go to a stronger model for final picking; anything you skip is gone forever. Each range spans 2-10 sentences. Output STRICT JSON only: {"windows":[{"start":firstId,"end":lastId}]}. If nothing qualifies output {"windows":[]}. No other text.`;
 }
 
 /** 每块的用户提示。qwen3 系列附加 /no_think 关闭思考流(其他模型不加)。 */
-export function prefilterUserPrompt(chunk: TranscriptSegment[], zh: boolean, model: string): string {
+export function prefilterUserPrompt(chunk: TranscriptSegment[], lang: PromptLang, model: string): string {
   const lines = chunk.map((s) => `[${s.id}] ${s.text}`).join("\n");
   const noThink = /qwen3/i.test(model) ? "\n/no_think" : "";
-  return (zh ? `逐句稿如下:\n${lines}` : `Transcript chunk:\n${lines}`) + noThink;
+  const head = lang === "zh" ? "逐句稿如下:" : lang === "tr" ? "Döküm parçası:" : "Transcript chunk:";
+  return `${head}\n${lines}${noThink}`;
 }
 
 export interface PrefilterOutcome {
@@ -141,17 +146,19 @@ export async function prefilterTranscript(
   transcript: Transcript,
   local: LlmConfig,
   chat: ChatFn,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  /** 用户明确的语言选择("auto" = 按稿子自己判断),与精读阶段同一个决定。 */
+  langOverride?: PromptLang
 ): Promise<PrefilterOutcome | null> {
   signal?.throwIfAborted();
   const totalChars = transcript.segments.reduce((n, s) => n + s.text.length, 0);
   if (totalChars < PREFILTER_MIN_CHARS) return null;
 
-  const zh = isChineseTranscript(transcript);
+  const lang = langOverride ?? promptLanguage(transcript);
   const chunks = chunkSegments(transcript.segments);
   const orderedIds = transcript.segments.map((s) => s.id);
   const validIds = new Set(orderedIds);
-  const system = prefilterSystemPrompt(zh);
+  const system = prefilterSystemPrompt(lang);
 
   // 总时限 + 上游取消信号合成;超时让所有在途请求一起终止
   const timeout = AbortSignal.timeout(PREFILTER_TIMEOUT_MS);
@@ -170,7 +177,7 @@ export async function prefilterTranscript(
         const index = nextChunk++;
         const chunk = chunks[index];
         try {
-          const content = await chat(local, system, prefilterUserPrompt(chunk, zh, local.model), combined);
+          const content = await chat(local, system, prefilterUserPrompt(chunk, lang, local.model), combined);
           if (!combined.aborted) results[index] = { windows: parseWindows(content, validIds), failed: false };
         } catch {
           // 保留整块，交由下一阶段处理。

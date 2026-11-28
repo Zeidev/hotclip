@@ -45,13 +45,39 @@ const DANGLING_OPENERS_ZH = [
 ];
 
 const DANGLING_OPENER_EN = /^(?:so|but|and|then|also|because|however|anyway|therefore)\b/i;
+/**
+ * Türkçe bağlaç açılışları: bu sözlerle başlayan kesit kendinden önceki cümleye
+ * bağlanıyordur, izleyici ilk saniyede "ne oluyor?" diye kalır. 「yani / aslında」
+ * gibi kendi başına kurulan sözler listeye girmez — onlar kanca olabilir.
+ */
+const DANGLING_OPENERS_TR = [
+  "o yüzden",
+  "bu yüzden",
+  "onun için",
+  "bundan dolayı",
+  "bu sebeple",
+  "ama",
+  "ancak",
+  "fakat",
+  "lakin",
+  "yoksa",
+  "ve sonra",
+  "sonra da",
+  "ayrıca",
+  "üstelik",
+  "hem de",
+  "özetle",
+  "kısacası",
+];
 
 /** 开头是不是悬空的半截话。 */
 export function openingDangles(text: string): boolean {
   const t = text.trim().replace(/^[「『"'“‘(\(\[]+/, "");
   if (!t) return false;
   if (DANGLING_OPENER_EN.test(t)) return true;
-  return DANGLING_OPENERS_ZH.some((w) => t.startsWith(w));
+  if (DANGLING_OPENERS_ZH.some((w) => t.startsWith(w))) return true;
+  const lower = t.toLowerCase();
+  return DANGLING_OPENERS_TR.some((w) => lower.startsWith(w + " ") || lower === w);
 }
 
 /**

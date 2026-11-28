@@ -85,6 +85,8 @@ parts 的写法:
 6. 不能断章取义:剪出来的意思必须和原话一致。靠掐掉半句制造的"爆点"会反噬账号,一律不要
 7. title/hook/reason 用逐句稿同款语言写
 8. 片段必须单独看得懂:要靠前几分钟铺垫才好笑的梗、得知道在跟谁说话才成立的对话,一律不要——刷到的人没有那个上下文
+9. 片段不能断在句子中间:quoteEnd 必须是**已经说完的**末句结尾的几个字。最炸的一句在一句长话中间时,把结尾延到那句话的句末——半句话的片段观众听着就是被切断的,平台也按"未完成"压低分发。逐句稿没有标点时用停顿判断句子在哪里结束:词与词之间明显断开(换气)就是句末,从那里切。
+10. 开头同理:quoteStart 要从一个完整句子的开头取,不要从句子中间起。
 
 【分数怎么打】
 score 是相对排序分,系统按它从高到低截断候选——排序错了,真正的好片会先被截掉。所以别把每条都打到 80 分以上:
@@ -159,6 +161,8 @@ How to write parts:
 6. Never quote-mine: the clipped meaning must match what was actually said. A "hook" manufactured by cutting a sentence in half will backfire on the account
 7. Write title/hook/reason in the SAME language as the transcript
 8. The clip must stand alone: a joke that only lands with five minutes of setup, a line that only means something if you know who is being addressed — skip them. The scroller has no context
+9. A clip never ends mid-sentence: quoteEnd must be the closing words of a **finished** sentence. When the punch sits inside a long sentence, extend the end to that sentence's end — a half-finished sentence reads as a broken cut and platforms rank it as incomplete. With no punctuation in the transcript, read the pause: a clear break between words (a breath) marks the sentence end, so cut there.
+10. The same holds for the head: quoteStart starts at the beginning of a whole sentence, never in the middle of one.
 
 【How to score】
 score is a relative ranking and the system truncates to the top picks with it — a ranking that says nothing gets your real hit cut first. Don't put every candidate above 80:
@@ -233,6 +237,8 @@ parts nasıl yazılır:
 6. Cımbızlama yasak: kesilen anlam gerçekten söylenenle aynı olmalı. Cümleyi yarıda keserek üretilen "kanca" hesaba zarar verir
 7. title/hook/reason dökümün diliyle (Türkçe) yazılmalı
 8. Kesit tek başına anlaşılmalı: beş dakikalık hazırlık olmadan gülünmeyen bir espri, kime söylendiğini bilmeden anlaşılmayan bir laf — geç. Kaydıran izleyicinin o bağlamı yok
+9. Kesit cümle ortasında bitmez: quoteEnd her zaman **bitmiş** son cümlenin son kelimeleri olmalı. Vurucu söz uzun bir cümlenin ortasındaysa kesiti o cümlenin sonuna kadar al; yarıda bırakılan cümle izleyiciye kopuk gelir, platform da tamamlanmamış sayıp erişimi kısıyor. Dökümde noktalama yoksa cümlenin bittiği yeri duraklamadan anla: kelimelerin arası belirgin şekilde açılıyorsa (bir nefes) cümle orada bitiyor demektir — oradan kes.
+10. Aynı şey kesitin başı için de geçerli: quoteStart tam bir cümlenin başından alınsın, cümlenin ortasından başlamasın.
 
 【Puan nasıl verilir】
 score göreli sıralama puanıdır; sistem listeyi buna göre ilk adaylara indirir — hiçbir şey söylemeyen bir sıralama, gerçek vuruşunu ilk sana kaybettirir. Her adaya 80 üstü verme:
@@ -640,7 +646,7 @@ export function buildHighlightPrompt(
 ): string {
   const lang = promptLanguage(transcript, langOverride);
   if (lang === "zh") {
-    return `${scope ? `本轮只给你逐句稿的第 ${scope.index}/${scope.total} 段,只从这一段里挑——其他段落的爆点由别的轮次负责,不必替它们留位置。\n` : ""}请从下面的逐句稿中挑出最多 ${maxClips} 个最有爆款潜质的片段。
+    return `${scope ? `本轮只给你逐句稿的第 ${scope.index}/${scope.total} 段,只从这一段里挑——其他段落的爆点由别的轮次负责,不必替它们留位置。\n` : ""}请从下面的逐句稿中挑出最多 ${maxClips} 个最有爆款潜质的片段。这一段里没有够格的就少给或给空列表——条数是上限,不是指标。
 
 【逐句稿】(格式: [句id] 开始时间 内容)
 ${renderTranscriptLines(transcript)}
@@ -656,7 +662,7 @@ ${COLD_OPEN_SHAPE_ZH}
 要求:按 score 从高到低排;片段互不重叠。`;
   }
   if (lang === "tr") {
-    return `${scope ? `Bu turda dökümün yalnız ${scope.index}/${scope.total}. bölümü veriliyor: sadece bu bölümden seç — diğer bölümler ayrı turlarda taranıyor, onlara yer ayırma.\n` : ""}Aşağıdaki dökümden izlenme potansiyeli en yüksek, en fazla ${maxClips} kesit adayını seç.
+    return `${scope ? `Bu turda dökümün yalnız ${scope.index}/${scope.total}. bölümü veriliyor: sadece bu bölümden seç — diğer bölümler ayrı turlarda taranıyor, onlara yer ayırma.\n` : ""}Aşağıdaki dökümden izlenme potansiyeli en yüksek, en fazla ${maxClips} kesit adayını seç. Bu bölümde hakkı olan bir şey yoksa daha az ver, boş liste de olabilir — sayı üst sınırdır, hedef değil.
 
 【Döküm】(biçim: [cümleId] başlangıç saati metin)
 ${renderTranscriptLines(transcript)}
@@ -671,7 +677,7 @@ ${COLD_OPEN_SHAPE_TR}
 Alanlar: title = yayına hazır kısa başlık (≤ 8 kelime); hook = kesitin açılışındaki kanca cümlesinin aynen hali; coldOpenQuote = kesitin içindeki en çarpıcı cümlenin birebir hali, ama yalnızca kesitin ilk cümlesi değilse (sistem onu başa kısa bir ön açılış olarak keser), değilse boş dize; score = 0-100 göreli sıralama puanı; reason = tek cümlede neden izlenir; quoteStart/quoteEnd = kesitin ilk cümlesinin başı ve son cümlesinin sonu, birebir; keywords = kesitin içindeki en çarpıcı 3-5 kelime, mutlaka dökümden birebir kopyalanmalı (altyazıda vurgu için kullanılır).
 score yüksekten aşağıya sırala; kesitler birbiriyle çakışmasın.`;
   }
-  return `${scope ? `This round you get only part ${scope.index}/${scope.total} of the transcript: pick from this part only — other parts are covered by other rounds, so don't save slots for them.\n` : ""}Pick at most ${maxClips} clip candidates with the highest viral potential from the transcript below.
+  return `${scope ? `This round you get only part ${scope.index}/${scope.total} of the transcript: pick from this part only — other parts are covered by other rounds, so don't save slots for them.\n` : ""}Pick at most ${maxClips} clip candidates with the highest viral potential from the transcript below. If this part holds nothing that qualifies, give fewer or none at all — the count is a ceiling, not a target.
 
 【Transcript】(format: [sentenceId] startTime text)
 ${renderTranscriptLines(transcript)}
@@ -689,65 +695,62 @@ Sort by score descending; clips must not overlap.`;
 
 // ---------- 信号驱动通道:文字稿没内容时按「时刻」挑 ----------
 
-export const MOMENT_SYSTEM_PROMPT_ZH = `你是一位顶级短视频切片操盘手,现在处理的是一场**文字稿基本没有信息量**的直播——跳舞、才艺、唱歌、户外、游戏这类,观众看的是画面和反应,不是台词。
-
-所以这次不要求你引用原话。系统已经用画面和声音信号圈出了若干「高能时刻」并编好号,你的工作是:从中挑出真正值得剪成短视频的几个,给它们起标题、写钩子。
-
+export const MOMENT_SYSTEM_PROMPT_ZH = `系统用声音和画面信号圈出了若干编号的「高能时刻」,并且把每个时刻里说过的话一并附上。
+信号只负责挑窗口:让一条片段值得发出去的是窗口里**说了什么**。你为每个时刻给出的理由,都必须能在附带的原话里找到出处。
 【怎么判断一个时刻值不值得剪】
-- 证据里出现「画面高能/镜头切换密集」→ 大概率是动作、场面或表演的高潮
-- 出现「弹幕峰值」→ 观众在这一刻真的有反应,这是最硬的证据(观众用实时投票告诉你哪里好看)
-- 出现「语气激动/笑声掌声」→ 主播或现场在这一刻情绪爆发
-- 只有「响度峰值」一路孤证 → 很可能只是背景音乐变大或环境噪声,要谨慎
-- 证据种类越多、越互相印证的时刻越可信;只有一路信号的要敢于放弃
-
+- 窗口里的话单独看能不能听明白?能,这个时刻就有价值;只有喊叫、笑声或者零碎感叹词,就没有
+- 弹幕峰值 → 观众真的在这一刻反应了;把引发反应的那句放进片段里
+- 语气激动 / 笑声掌声 → 引发爆发的那句话通常在它**前面**,按那句话来搭片段
+- 只有响度、没有人说话 → 那是音乐或者环境噪声,不要选这个时刻
+- 证据种类越多越可信;只有一路信号的时刻要敢于放弃
+【标题和钩子】
+- title 写窗口里**说的事**,不要复述信号报告:"40 秒没有一次切镜""镜头一直没停""能量没掉下来"这类句子是测量报告不是内容,没人会点
+- hook 是片段开场会听到的那句话:从该时刻的原话里逐字取;转写坏到没法引用,就不要选这个时刻
+- reason 用一句话说清那个时刻的爆点
 【铁律】
 1. 只能从给定的时刻里挑,momentId 必须是真实存在的编号,绝不能自己编时间
-2. 宁缺毋滥:一场直播真正值得剪的通常只有两三个时刻,不要为凑数把普通片段说成高能
-3. 附带的原话只是参考,可能是空的、可能是错字连篇(户外收音差)——**绝不要因为"某句话读起来还行"就选它**,也不要把明显读不通的转写当内容
-4. title 要写观众刷到时会点开的那种,而不是"精彩片段1";没有台词可用时,就描述画面上会发生什么
-5. hook 写这条片子开头会呈现的画面或那一下动作(一句话),不要编造台词
-6. score 是 0-100 的整数,必填,不能填 -1
-7. title/hook/reason 用与附带原话相同的语言写(原话为空时用中文)`;
+2. 宁缺毋滥:一场直播通常只有两三个时刻值得剪。没有合适的就返回空列表,不要为了凑数挑普通时刻
+3. 附带的原话可能是室外乱收的错字转写:读不通的行不算内容,那个时刻直接放弃
+4. score 是 0-100 的整数,必填,不能填 -1;真正的爆点要明显高于其余
+5. title/hook/reason 用附带原话的语言写`;
 
-export const MOMENT_SYSTEM_PROMPT_EN = `You are a top short-form clipping strategist. This stream's transcript carries almost no information — dance, performance, singing, outdoor or gaming content, where viewers come for the picture and the reactions, not the words.
-
-So you are NOT asked to quote anything. The system has already used audio and visual signals to mark numbered "high-energy moments". Your job: pick the ones genuinely worth cutting, and title them.
-
+export const MOMENT_SYSTEM_PROMPT_EN = `The system has marked numbered "high-energy moments" from audio and visual signals, and attached what was said inside each one.
+The signal only picked the window; what makes a clip publishable is **what is said** in it. Every moment you pick must have a justification you can point to in the attached transcript.
 【How to judge a moment】
-- Visual-energy / dense scene cuts → likely the peak of an action, a spectacle or a performance
-- Live-chat spike → the audience actually reacted here; this is the hardest evidence there is
-- Vocal-emotion peak / laughter / applause → the host or the room broke out at this instant
-- Loudness alone, with nothing else → often just louder music or ambient noise. Be skeptical
-- The more signal types corroborate each other, the more trustworthy. Drop single-signal moments freely
-
+- Does the speech inside stand on its own? If yes the moment has value; shouting, laughter or stray interjections alone do not count
+- Live-chat spike → the audience really reacted here; put the line that caused the reaction inside the clip
+- Vocal-emotion peak / laughter / applause → the line that caused the burst usually comes just BEFORE it; build the clip around that line
+- Loudness with nobody speaking → that is music or ambient noise. Do not pick it
+- The more signal types corroborate each other the better; drop single-signal moments freely
+【Titles and hooks】
+- title states what was SAID, never the signal report: "no cut for 40 seconds", "the camera never stops", "the energy never drops" are measurements, not content — nobody taps them
+- hook is the line the clip opens on: copy it verbatim from that moment's transcript; if the transcript is too garbled to quote, do not pick the moment
+- reason says the moment's punch in one line
 【Hard rules】
 1. Pick ONLY from the given moments; momentId must be a real number from the list — never invent times
-2. Quality over quantity: a stream usually has two or three moments truly worth clipping
-3. The attached transcript is reference only — it may be empty or full of garbled ASR (outdoor audio is poor). NEVER pick a moment just because a line reads well, and don't treat unreadable transcription as content
-4. Write a title someone would actually tap, not "Highlight 1". With no usable dialogue, describe what happens on screen
-5. hook = the image or the beat this clip opens on, in one line. Do not invent dialogue
-6. score is an integer 0-100, required, never -1
-7. Write title/hook/reason in the same language as the attached transcript (Chinese when it is empty)`;
+2. Quality over quantity: a stream usually has two or three moments truly worth clipping. If none fit, return an empty list instead of padding it
+3. The attached transcript may be garbled field audio: a line that cannot be read is not content — drop that moment
+4. score is an integer 0-100, required, never -1; the genuine hit must sit clearly above the rest
+5. Write title/hook/reason in the language of the attached transcript`;
 
-export const MOMENT_SYSTEM_PROMPT_TR = `Sen kısa video kurgusunda uzman bir stratejistsin. Bu yayının dökümü neredeyse hiç bilgi taşımıyor — dans, performans, şarkı, saha ya da oyun içeriği; seyirci kelimeler için değil görüntü ve tepki için izliyor.
-
-Bu yüzden senden alıntı yapmanı istemiyoruz. Sistem ses ve görüntü sinyalleriyle bazı "yüksek enerjili anlar"ı numaraladı. Senin işin: gerçekten kesmeye değer olanları seçmek ve onlara başlık ile kanca yazmak.
-
+export const MOMENT_SYSTEM_PROMPT_TR = `Sistem, ses ve görüntü sinyallerinden numaralı "yüksek enerjili anlar" çıkardı ve her birinin içinde söylenenleri de yanına ekledi.
+Sinyal yalnızca pencereyi seçti; bir kesiti yayınlanabilir yapan şey içinde **söylenenlerdir**. Seçtiğin her an için ekli konuşmada bir gerekçe gösterebilmelisin.
 【Bir an nasıl değerlendirilir】
-- Görüntü enerjisi / yoğun plan geçişi → büyük olasılıkla aksiyonun, gösterinin ya da performansın zirvesi
-- Canlı sohbet patlaması → seyirci o anda gerçekten tepki verdi; elimizdeki en sert kanıt budur (seyirci neyin iyi olduğunu anlık oylayarak söylüyor)
-- Ses heyecanı / gülüşme / alkış → yayıncı ya da ortam o anda patladı
-- Tek başına ses yüksekliği, yanında başka hiçbir şey yok → çoğu zaman sadece müzik ya da ortam gürültüsü. Şüpheci ol
+- İçindeki konuşma tek başına anlaşılıyor mu? Anlaşılıyorsa o an değerlidir; yalnızca bağırma, gülüşme ya da boş ünlemler varsa değildir
+- Canlı sohbet patlaması → seyirci o anda gerçekten tepki verdi; tepkiyi doğuran cümleyi kesitin içine al
+- Ses heyecanı / gülüşme / alkış → patlamayı yapan söz genelde onun hemen ÖNCESİNDE gelir; kesiti o söze göre kur
+- Ses yüksekliği var ama kimse konuşmuyor → o müzik ya da ortam gürültüsüdür. O anı seçme
 - Kanıt türleri birbirini ne kadar doğruluyorsa o kadar güvenilir; tek sinyalli anları serbestçe ele
-
+【Başlık ve kanca】
+- title SÖYLENENİ anlatsın, sinyal raporunu değil: "40 saniye tek kesme yok", "kamera hiç durmuyor", "enerji düşmüyor" gibi cümleler ölçüm raporudur, içerik değildir — kimse dokunmaz
+- hook, kesitin açılışında duyulacak söz: o anın konuşmasından birebir kopyala; döküm alıntılanamayacak kadar bozuksa o anı seçme
+- reason, o anın vuruşunu tek satırda söylesin
 【Katı kurallar】
 1. SADECE verilen anlardan seç; momentId listedeki gerçek numara olmalı — asla saat uydurma
-2. Nitelik nicelikten önce: bir yayında genelde kesmeye değer iki üç an olur, sırf liste dolsun diye sıradan anları yüksek enerjili diye sunma
-3. Ekli döküm sadece referanstır — boş olabilir, bozuk ASR olabilir (saha sesi kötüdür). **"Kulağa hoş geliyor" diye an seçme** ve okunamayan transkripti içerik sayma
-4. title, insanın gerçekten dokunacağı türden olmalı, "Vurgu 1" gibi değil; kullanılabilir diyalog yoksa ekranda ne olduğunu anlat
-5. hook = kesitin açıldığı görüntü ya da o hareket, tek cümle. Diyalog uydurma
-6. score 0-100 tam sayı, zorunlu, asla -1 değil
-7. title/hook/reason ekli dökümün diliyle yaz (döküm boşsa Türkçe)`;
+2. Nitelik nicelikten önce: bir yayında genelde kesmeye değer iki üç an olur. Uygun an yoksa boş liste döndür, listeyi doldurmak için sıradan an seçme
+3. Ekli konuşma saha sesinden bozuk gelebilir: okunamayan satır içerik değildir, o anı ele
+4. score 0-100 tam sayı, zorunlu, asla -1 değil; gerçek vuruş belirgin şekilde yüksek olsun
+5. title/hook/reason ekli konuşmanın diliyle yaz`;
 
 const MOMENT_SHAPE = `{
   "clips": [
@@ -784,6 +787,15 @@ export interface PromptMoment {
 }
 
 /** The moment-channel system prompt for a language decision (detect.ts entry point). */
+/**
+ * LLM başlık vermediğinde kullanılan yer tutucu. Dile göre olmalı: sabit Çince
+ * "未命名片段" Türkçe bir geri bildirimin içinde çıkıyordu.
+ */
+export function untitledTitle(lang: PromptLang): string {
+  if (lang === "tr") return "Adsız kesit";
+  if (lang === "zh") return "未命名片段";
+  return "Untitled clip";
+}
 export function momentSystemPrompt(lang: PromptLang): string {
   // 信号通道也要起标题写钩子(无台词直播),写法教义同样追加在尾部
   if (lang === "zh") return MOMENT_SYSTEM_PROMPT_ZH + hookCraftSection("zh");
@@ -1014,10 +1026,10 @@ export function buildReviewPrompt(
     })
     .join("\n\n");
   if (zh) {
-    return `逐条盲评下面的候选片段。hook/flow/value/trend 四维各 0-100 打分(横向比较)+ 各一句话理由;payoff=开头许诺的东西在片内兑现了没有(0-100,payoffNote 里写清是哪一句兑现的、没有就写「没有兑现」);teaser=≤15字悬念句(勾人不剧透,逐句稿同款语言);titleFix=候选标题若被「本地质检」点名(或者套话开头/超长/带话题标签/风险词),就按写法要点写一个更好的标题(≤20字,必须含一个片内锚点;把陈述改成缺口——说代价、藏原因,或者摆两件不该同时成立的事;不许写成话题条目),标题已经很好就留空字符串;hookFix=候选开场句若被点名(口头填充语起句、半截话),从片段文本里逐字挑一句更适合当开场钩子的句子写进来(自己站得住、结尾落在爆点上,必须与片段文本一字不差,不许改写),没有更好的就留空字符串;loop=≤30秒片段能不能无缝循环重看(true/false);verdict=质量门三档(publish/review/drop,判法见系统要求);keep 与 verdict 对应(publish=true,其余 false);note=一句话总评(review/drop 必须说清具体硬伤)。\n\n${blocks}\n\n【输出格式】严格输出 JSON,不要任何多余文字:\n${REVIEW_SHAPE}`;
+    return `逐条盲评下面的候选片段。hook/flow/value/trend 四维各 0-100 打分(横向比较)+ 各一句话理由;payoff=开头许诺的东西在片内兑现了没有(0-100,payoffNote 里写清是哪一句兑现的、没有就写「没有兑现」);teaser=≤15字悬念句(勾人不剧透,逐句稿同款语言);titleFix=候选标题若被「本地质检」点名(或者套话开头/超长/带话题标签/风险词),就按写法要点写一个更好的标题(≤20字,必须含一个片内锚点;把陈述改成缺口——说代价、藏原因,或者摆两件不该同时成立的事;不许写成话题条目),标题已经很好就留空字符串;hookFix=候选开场句若被点名(口头填充语起句、半截话),从片段文本里逐字挑一句更适合当开场钩子的句子写进来(自己站得住、结尾落在爆点上,必须与片段文本一字不差,不许改写),没有更好的就留空字符串;loop=≤30秒片段能不能无缝循环重看(true/false);verdict=质量门三档(publish/review/drop,判法见系统要求);keep 与 verdict 对应(publish=true,其余 false);note=一句话总评(review/drop 必须说清具体硬伤);每条理由都要短(≤15 字)——理由写长了输出预算不够, JSON 会在中途断掉,整批复评作废。\n\n${blocks}\n\n【输出格式】严格输出 JSON,不要任何多余文字:\n${REVIEW_SHAPE}`;
   }
   if (tr) {
-    return `Aşağıdaki adayları tek tek kör değerlendirmeden geçir. hook/flow/value/trend dört boyutun her birine 0-100 puan ver (birbirine göre kıyaslayarak) ve her boyuta tek cümle gerekçe yaz; payoff = açılışın kurduğu söz kesit içinde ödendi mi (0-100; payoffNote içinde hangi cümlenin ödediğini yaz, ödeyen yoksa "ödeyen yok" yaz); teaser = ≤6 kelimelik merak cümlesi (merak uyandırır, spoiler vermez, dökümün diliyle); titleFix = adayın başlığı "Yerel kapı"da işaretlendiyse (ya da kalıp sözle başlıyor, çok uzun, hashtag/risk sözcüğü içeriyorsa) yazma kurallarına göre daha iyi bir başlık yaz (≤8 kelime, klipten somut bir çapa içermeli; düz cümleyi boşluğa çevir — bedeli söyle sebebi sakla, ya da aynı anda doğru olamayacak iki şeyi yan yana koy; konu etiketi olmasın), başlık zaten iyiyse boş bırak; hookFix = açılış cümlesi işaretlendiyse (dolgu sözcükle başlıyor / yarım kalmış) kesit metninden birebir, kanca olarak daha güçlü bir cümle yaz (kendi başına kurulmuş olsun, vurucu kısmı sonda olsun, kesit metniyle harfi harfine aynı olmalı, yeniden yazma), daha iyisi yoksa boş bırak; loop = ≤30 sn kesit dikişsiz tekrar izlenebiliyor mu (true/false); verdict = kalite kapısı üç kademesi (publish/review/drop, kurallar sistem mesajında); keep, verdict ile uyumlu olsun (sadece publish için true); note = tek cümlelik genel değerlendirme (review/drop için kusuru mutlaka söyle).\n\n${blocks}\n\n【Çıktı biçimi】SADECE JSON döndür, başka hiçbir metin ekleme:\n${REVIEW_SHAPE}`;
+    return `Aşağıdaki adayları tek tek kör değerlendirmeden geçir. hook/flow/value/trend dört boyutun her birine 0-100 puan ver (birbirine göre kıyaslayarak) ve her boyuta tek cümle gerekçe yaz; payoff = açılışın kurduğu söz kesit içinde ödendi mi (0-100; payoffNote içinde hangi cümlenin ödediğini yaz, ödeyen yoksa "ödeyen yok" yaz); teaser = ≤6 kelimelik merak cümlesi (merak uyandırır, spoiler vermez, dökümün diliyle); titleFix = adayın başlığı "Yerel kapı"da işaretlendiyse (ya da kalıp sözle başlıyor, çok uzun, hashtag/risk sözcüğü içeriyorsa) yazma kurallarına göre daha iyi bir başlık yaz (≤8 kelime, klipten somut bir çapa içermeli; düz cümleyi boşluğa çevir — bedeli söyle sebebi sakla, ya da aynı anda doğru olamayacak iki şeyi yan yana koy; konu etiketi olmasın), başlık zaten iyiyse boş bırak; hookFix = açılış cümlesi işaretlendiyse (dolgu sözcükle başlıyor / yarım kalmış) kesit metninden birebir, kanca olarak daha güçlü bir cümle yaz (kendi başına kurulmuş olsun, vurucu kısmı sonda olsun, kesit metniyle harfi harfine aynı olmalı, yeniden yazma), daha iyisi yoksa boş bırak; loop = ≤30 sn kesit dikişsiz tekrar izlenebiliyor mu (true/false); verdict = kalite kapısı üç kademesi (publish/review/drop, kurallar sistem mesajında); keep, verdict ile uyumlu olsun (sadece publish için true); note = tek cümlelik genel değerlendirme (review/drop için kusuru mutlaka söyle); her not kısa tutulsun (≤12 kelime) — uzun gerekçe çıktı bütçesini bitiriyor ve JSON yarıda kesiliyor, o zaman bütün tur boşa gidiyor.\n\n${blocks}\n\n【Çıktı biçimi】SADECE JSON döndür, başka hiçbir metin ekleme:\n${REVIEW_SHAPE}`;
   }
-  return `Blind-review each candidate below. Score hook/flow/value/trend 0-100 each (relative) with a one-line reason per dimension; payoff = was the opening's promise delivered inside the clip (0-100; payoffNote names the line that pays it off, or says nothing does); teaser = a ≤8-word suspense line (intriguing, no spoilers, transcript language); titleFix = if the local gate flagged the title (or the title opens with filler, runs long, or carries a hashtag/risk term), write a stronger title per the writing rules (≤12 words, carrying one concrete anchor from the clip; turn the statement into a gap — state the cost and withhold the cause, or set two things side by side that cannot both be true; never a topic label), and leave it empty when the title is already good; hookFix = if the opening line was flagged (filler opener, fragment), pick the verbatim line from the clip text that works better as the opening hook (it stands on its own and ends on the punch; it must match the clip text word for word, never rewrite), and leave it empty when no line is better; loop = can a ≤30s clip be rewatched seamlessly (true/false); verdict = the three-tier gate (publish/review/drop, per the system rules); keep mirrors verdict (true only for publish); note = one-line overall verdict (must name the flaw for review/drop).\n\n${blocks}\n\n【Output format】STRICT JSON only:\n${REVIEW_SHAPE}`;
+  return `Blind-review each candidate below. Score hook/flow/value/trend 0-100 each (relative) with a one-line reason per dimension; payoff = was the opening's promise delivered inside the clip (0-100; payoffNote names the line that pays it off, or says nothing does); teaser = a ≤8-word suspense line (intriguing, no spoilers, transcript language); titleFix = if the local gate flagged the title (or the title opens with filler, runs long, or carries a hashtag/risk term), write a stronger title per the writing rules (≤12 words, carrying one concrete anchor from the clip; turn the statement into a gap — state the cost and withhold the cause, or set two things side by side that cannot both be true; never a topic label), and leave it empty when the title is already good; hookFix = if the opening line was flagged (filler opener, fragment), pick the verbatim line from the clip text that works better as the opening hook (it stands on its own and ends on the punch; it must match the clip text word for word, never rewrite), and leave it empty when no line is better; loop = can a ≤30s clip be rewatched seamlessly (true/false); verdict = the three-tier gate (publish/review/drop, per the system rules); keep mirrors verdict (true only for publish); note = one-line overall verdict (must name the flaw for review/drop); keep every note short (≤12 words) — a long reason spends the output budget and the JSON breaks off mid-way, which voids the whole batch.\n\n${blocks}\n\n【Output format】STRICT JSON only:\n${REVIEW_SHAPE}`;
 }

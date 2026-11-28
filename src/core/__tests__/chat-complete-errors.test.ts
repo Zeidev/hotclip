@@ -116,6 +116,24 @@ describe("chatComplete 结构化调用(JSON 模式)", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
+  it("结构化调用被输出预算截断时不把半份 JSON 交给解析层,而是放大预算重试", async () => {
+    // 实测:6 条复评要 3900/4000 token,12 条一批必然被 max_tokens 截成半份 JSON。
+    // 原样返回 → 解析失败 → JSON 重试又撞在同一处,整批复评白跑。
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(chatResponse({ content: '{"reviews":[{"id":1,"note":"yarım' }, "length"))
+      .mockResolvedValueOnce(chatResponse({ content: '{"reviews":[]}' }));
+    vi.stubGlobal("fetch", fetchMock);
+    await expect(chatComplete(CLOUD, "s", "u", undefined, true)).resolves.toBe('{"reviews":[]}');
+    expect(fetchMock.mock.calls.map((c) => bodyOf(c).max_tokens)).toEqual([MAX_TOKENS, RETRY_MAX_TOKENS]);
+  });
+
+  it("创作类调用被截断时照旧返回正文(不重发)", async () => {
+    const fetchMock = vi.fn(async () => chatResponse({ content: "yarım cümle" }, "length"));
+    vi.stubGlobal("fetch", fetchMock);
+    await expect(chatComplete(CLOUD, "s", "u")).resolves.toBe("yarım cümle");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
   it("创作类调用不带 response_format,温度仍是措辞档", async () => {
     const fetchMock = vi.fn(async () => chatResponse({ content: "başlık" }));
     vi.stubGlobal("fetch", fetchMock);

@@ -8,6 +8,7 @@ import {
   funnelStats,
   prefilterTranscript,
   prefilterUserPrompt,
+  prefilterSystemPrompt,
   PREFILTER_MIN_CHARS,
   PREFILTER_CONCURRENCY,
   type ChatFn,
@@ -91,8 +92,15 @@ describe("expandAndMergeWindows / filterTranscriptByIds", () => {
 describe("prefilterUserPrompt", () => {
   it("qwen3 模型附加 /no_think,其他模型不加", () => {
     const seg = mockTranscript(2).segments;
-    expect(prefilterUserPrompt(seg, true, "qwen3:4b")).toContain("/no_think");
-    expect(prefilterUserPrompt(seg, true, "llama3.2:3b")).not.toContain("/no_think");
+    expect(prefilterUserPrompt(seg, "zh", "qwen3:4b")).toContain("/no_think");
+    expect(prefilterUserPrompt(seg, "zh", "llama3.2:3b")).not.toContain("/no_think");
+  });
+
+  it("稿子自己的语言决定初筛提示(土耳其稿不回落英文)", () => {
+    const seg = mockTranscript(2).segments;
+    expect(prefilterSystemPrompt("tr")).toContain("ön eleyici");
+    expect(prefilterSystemPrompt("en")).toContain("first-pass screener");
+    expect(prefilterUserPrompt(seg, "tr", "qwen3:4b")).toContain("Döküm parçası:");
   });
 });
 

@@ -16,7 +16,7 @@ import { autoClip, detectForPipeline, validateDetectionOptions } from "../pipeli
 import { importSubtitleFile } from "../subtitle-import";
 import { exportClips } from "../export";
 import { collectSignalsEvidence } from "../media-evidence";
-import { clipLengthBounds } from "../highlight/detect";
+import { clipLengthBounds, REVIEW_BATCH } from "../highlight/detect";
 import { highlightSystemPrompt } from "../highlight/prompt";
 import { genrePauseGapSec } from "../genre";
 import { detectionOptionsFromPrefs } from "../../shared/detection-options";
@@ -86,8 +86,9 @@ describe("selection controls reach actual detection and export", () => {
     expect(requests[0].messages[0].content).toContain("时长 8~40 秒");
     expect(requests[0].messages[0].content).not.toContain("【本场类型与判据】");
     expect(requests[0].messages[1].content).toContain("最多 12 个");
-    // The default ceiling stays inside the single-pass path: one stage-1 call.
-    expect(requests).toHaveLength(2);
+    // The default ceiling stays inside the single-pass path: one stage-1 call,
+    // then one review call per REVIEW_BATCH candidates (12 -> 3).
+    expect(requests).toHaveLength(1 + Math.ceil(12 / REVIEW_BATCH));
     expect(result.candidates).toHaveLength(12);
     expect(vi.mocked(exportClips).mock.calls[0][3]?.genreId).toBeUndefined();
   });
@@ -95,7 +96,9 @@ describe("selection controls reach actual detection and export", () => {
   it("activates the reaction channel for a game stream with a dense transcript", async () => {
     vi.mocked(collectSignalsEvidence).mockResolvedValueOnce({ loudPeaks: [{ startSec: 35, endSec: 40 }], cutDense: [], danmakuPeaks: [{ startSec: 35, endSec: 40 }] });
     await detectForPipeline("/source.mp4", transcript, { ...config, genre: { id: "game" }, clipLength: "extended", maxClips: 10 });
-    expect(requests).toHaveLength(3); // text nomination, signal nomination, review
+    // text nomination, signal nomination, then one review call per REVIEW_BATCH
+    // (10 nomination + 1 signal candidate -> 3 batches of <= 5).
+    expect(requests).toHaveLength(2 + Math.ceil(11 / REVIEW_BATCH));
     expect(requests[0].messages[0].content).toContain("本场是游戏直播");
     expect(requests[1].messages[1].content).toContain("最多 10 个");
   });

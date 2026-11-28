@@ -112,6 +112,46 @@ export function speechRatio(transcript: Transcript): number {
 
 /** 低于这个说话占比就当"文字稿基本没东西",不管用户选了什么品类都补跑信号通道。 */
 export const SPARSE_SPEECH_RATIO = 0.35;
+/**
+ * 信号窗口里最少要有这么多秒的真实说话,否则这个"高能时刻"不是一个切片:
+ * 实测(漂流直播 3 小时,21 个真实项目)里融合曲线最热的五个窗口全部落在
+ * 开场没有一句台词的 0–236 秒,出来的候选 text 为空、却按信号分数排在最前、
+ * recommended=true —— 用户看到的就是"一条什么都没有的片子被推荐了"。
+ * 切成片=要配字幕,窗口里没人说话就不该成为候选。
+ */
+export const MOMENT_MIN_SPEECH_SEC = 2.5;
+/** 窗口被说话覆盖的最低比例:全程音乐加零星两句不算。 */
+export const MOMENT_MIN_SPEECH_COVERAGE = 0.4;
+export interface MomentSpeechFit {
+  startSec: number;
+  endSec: number;
+  /** 窗口内说话总时长(重叠部分裁剪后求和)。 */
+  speechSec: number;
+  /** speechSec / 窗口时长。 */
+  coverage: number;
+}
+/**
+ * 信号时刻 → 说话区间:窗口收拢到窗口中第一句到最后一句话之间,并回传覆盖率。
+ * 窗口里没有任何整句说话时返回 null(调用方丢弃该时刻,绝不猜内容)。
+ */
+export function fitMomentToSpeech(transcript: Transcript, startSec: number, endSec: number): MomentSpeechFit | null {
+  if (endSec <= startSec) return null;
+  const inside = transcript.segments.filter((s) => s.endSec > startSec && s.startSec < endSec);
+  if (inside.length === 0) return null;
+  const from = inside[0].startSec;
+  const to = inside[inside.length - 1].endSec;
+  let speechSec = 0;
+  for (const s of inside) {
+    const lo = Math.max(s.startSec, from);
+    const hi = Math.min(s.endSec, to);
+    speechSec += Math.max(0, hi - lo);
+  }
+  const span = to - from;
+  if (span <= 0 || speechSec < MOMENT_MIN_SPEECH_SEC) return null;
+  const coverage = Math.min(1, speechSec / span);
+  if (coverage < MOMENT_MIN_SPEECH_COVERAGE) return null;
+  return { startSec: from, endSec: to, speechSec, coverage };
+}
 
 /**
  * 要不要跑信号通道。三个触发条件任一成立即跑:

@@ -122,11 +122,11 @@ describe("multi-window detection", () => {
     const prompts = stage1Requests().map((r) => r.messages[1].content);
     expect(prompts.some((p) => p.includes("第 1/2 段"))).toBe(true);
     expect(prompts.some((p) => p.includes("第 2/2 段"))).toBe(true);
-    // 20 条候选 → 12 + 8 两批复评
-    expect(reviewRequests()).toHaveLength(2);
+    // 20 条候选 → 5 条一批,四批复评(单批输出必须留在 MAX_TOKENS 之内)
+    expect(reviewRequests()).toHaveLength(4);
     expect(reviewRequests().map((r) => [...r.messages[1].content.matchAll(/【候选 (\d+)】/g)].length).sort((a, b) => a - b))
-      .toEqual([8, 12]);
-    expect(REVIEW_BATCH).toBe(12);
+      .toEqual([5, 5, 5, 5]);
+    expect(REVIEW_BATCH).toBe(5);
     expect(candidates).toHaveLength(20);
     // 覆盖面:第二个窗口(第 21 句起 = 400 秒后)的候选也在,不是只挑全场最好的 20 条
     expect(candidates.some((c) => c.startSec >= 400)).toBe(true);
@@ -137,7 +137,7 @@ describe("multi-window detection", () => {
     const candidates = await detectForPipeline("/source.mp4", transcript, { ...config, maxClips: 12 });
     expect(stage1Requests()).toHaveLength(1);
     expect(stage1Requests()[0].messages[1].content).not.toMatch(/第 \d+\/\d+ 段/);
-    expect(reviewRequests()).toHaveLength(1);
+    expect(reviewRequests()).toHaveLength(2);
     expect(candidates).toHaveLength(10);
   });
 
@@ -145,7 +145,7 @@ describe("multi-window detection", () => {
     failWindow = new Set([2]);
     const candidates = await detectForPipeline("/source.mp4", transcript, { ...config, maxClips: 20 });
     expect(stage1Requests()).toHaveLength(2);
-    expect(reviewRequests()).toHaveLength(1);
+    expect(reviewRequests()).toHaveLength(2);
     expect(candidates).toHaveLength(10);
     // 只有第一个窗口活下来:候选全部来自 400 秒之前的句子
     expect(candidates.every((c) => c.startSec < 400)).toBe(true);
