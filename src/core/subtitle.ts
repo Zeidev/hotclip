@@ -6,7 +6,7 @@
  */
 import type { Transcript, TranscriptWord } from "../shared/api-types";
 import type { AppLang } from "../shared/ui-lang";
-import { hexToAssColor, hexToAssInline, isValidHex } from "./brand";
+import { DEFAULT_HIGHLIGHT_HEX, hexToAssColor, hexToAssInline, isValidHex } from "./brand";
 
 export interface AssLayout {
   playResX: number;
@@ -47,39 +47,53 @@ export const HORIZONTAL_LAYOUT: AssLayout = {
 };
 
 /**
- * The bundled caption fonts (resources/fonts, both OFL).
+ * The bundled caption fonts (resources/fonts, all OFL).
  * Shipping our own fonts + passing fontsdir to the subtitles filter is the only
  * way to get identical rendering on every machine — fontconfig fallback is a
  * lottery (missing fonts render as tofu boxes on bare Windows installs).
  *
- * Two faces, because one cannot cover both scripts:
- *  - SourceHanSansSC-Bold.otf — CJK, but Latin-1 only. It carries no Latin
- *    Extended-A glyphs, so Turkish (ı İ ğ Ğ ş Ş), Czech and Polish captions
- *    rendered as tofu.
- *  - NotoSans-Bold.ttf — the full Latin block set, used for non-CJK captions.
+ * Three faces, because one cannot cover both scripts:
+ *  - SourceHanSansSC-Bold.otf — CJK. Verified with ffmpeg drawtext (fontfile,
+ *    so no fontconfig fallback can mask it): ğ Ğ ş Ş ı all come back as the
+ *    same 32.74-ink .notdef box, and İ renders as plain "I". It is Latin-1
+ *    only, so Turkish, Czech and Polish text must never use it.
+ *  - NotoSans-Bold.ttf — full Latin incl. Latin Extended-A (Turkish ı İ ğ ş
+ *    verified present), used for captions.
+ *  - Montserrat-ExtraBold.ttf — display face for the title card and the
+ *    opening hook: heavy geometric sans, Turkish-complete, the face Turkish
+ *    social video is set in. Cards need a face that reads in one glance.
  */
 export const BUNDLED_FONT_FAMILY = "Source Han Sans SC";
 export const LATIN_FONT_FAMILY = "Noto Sans";
+export const DISPLAY_FONT_FAMILY = "Montserrat";
 
 /** CJK ratio at which the CJK face is the right choice (the ASR segment joiner uses the same bar). */
 const CJK_FONT_MIN_RATIO = 0.5;
 
 /**
- * Pick the bundled face that actually has the glyphs this text needs. Decided
- * from the clip's own words, so a Turkish clip keeps Latin glyphs even when the
- * project or the UI around it is Chinese.
+ * Pick the bundled face that actually has the glyphs `text` needs. Takes the
+ * text itself, not the clip: a title card and a caption line inside the same
+ * ASS can need different faces (the title of a Chinese clip can be Turkish).
+ * Empty text gets the Latin face — a wordless clip is no reason to bet on CJK.
  */
-export function fontNameForWords(words: readonly TranscriptWord[]): string {
+export function fontNameForText(text: string): string {
   let cjk = 0;
   let total = 0;
-  for (const word of words) {
-    for (const ch of word.text) {
-      total++;
-      if (CJK_RE.test(ch)) cjk++;
-    }
+  for (const ch of text) {
+    total++;
+    if (CJK_RE.test(ch)) cjk++;
   }
-  if (total === 0) return BUNDLED_FONT_FAMILY;
-  return cjk / total > CJK_FONT_MIN_RATIO ? BUNDLED_FONT_FAMILY : LATIN_FONT_FAMILY;
+  return total > 0 && cjk / total > CJK_FONT_MIN_RATIO ? BUNDLED_FONT_FAMILY : LATIN_FONT_FAMILY;
+}
+
+/** Caption face for a clip's words (kept for callers that only have the words). */
+export function fontNameForWords(words: readonly TranscriptWord[]): string {
+  return fontNameForText(words.map((w) => w.text).join(""));
+}
+
+/** Display face for a title/hook: the heavy face on Latin, the CJK face on CJK. */
+export function displayFontForText(text: string): string {
+  return fontNameForText(text) === LATIN_FONT_FAMILY ? DISPLAY_FONT_FAMILY : BUNDLED_FONT_FAMILY;
 }
 
 const CJK_RE = /[぀-ヿ㐀-鿿豈-﫿가-힯]/;
@@ -148,6 +162,14 @@ function foldStopWord(text: string, lang: "tr" | "en"): string {
   const bare = text.replace(/[^\p{L}\p{N}]+/gu, "");
   // 土耳其语折叠:İ→i、I→ı(与 hook-quality 同一套规则)
   return lang === "tr" ? bare.toLocaleLowerCase("tr") : bare.toLowerCase();
+}
+
+/**
+ * 全大写要按语言走:土耳其语 i→İ、ı→I。JS 默认 toUpperCase 把 i 写成 I
+ * (无点),在土耳其语观众眼里就是拼写错误,而 hormozi 风格会把整块字幕全大写。
+ */
+function upperForLang(text: string, lang: AppLang | undefined): string {
+  return lang === "tr" ? text.toLocaleUpperCase("tr") : text.toUpperCase();
 }
 
 /** 只有 tr/en 有拉丁文行尾规则;zh 与未指定语言返回 undefined。 */
@@ -610,7 +632,137 @@ export function transMarginV(layout: AssLayout): number {
   return Math.max(14, layout.marginV - Math.round(transFontSize(layout) * 1.7));
 }
 
-function assHeader(style: CaptionStyle, layout: AssLayout, fontName: string, highlightHex?: string): string[] {
+/** 一条 ASS 里三条轨各用哪个字面:标题/钩子可以跟字幕不是同一张脸。 */
+interface CardFonts {
+  caption: string;
+  title: string;
+  hook: string;
+}
+
+/**
+ * 展示字体每行能放多少宽度单位:可用宽度 ÷ 约 0.56 倍字号的字宽。
+ * 标题卡和钩子卡的字号不同,所以行宽上限必须各自算,不能共用一个常数。
+ *
+ * 0.56 是量出来的(ffmpeg drawtext 在 100px 上画真实土耳其句子,再数墨迹列宽):
+ * Montserrat ExtraBold 0.53 / Noto Sans 0.50 / Source Han 排拉丁 0.62;CJK 一字两单位
+ * 约 0.5。取最大的一档再留一点余量,所以是这几种情况的保守上界。
+ */
+function cardWrapUnits(layout: AssLayout, size: number): number {
+  const usable = layout.playResX - layout.marginH * 2;
+  return Math.max(12, Math.floor(usable / (size * 0.56)));
+}
+
+/**
+ * 入场:标题轻顶入(97%→100%),钩子带一点过冲的弹入(92%→104%→100%)。
+ * `\fs` 必须写在入场标签里、字号覆盖放在最前,不然 Style 里的字号会盖掉自适应结果。
+ */
+function titleIntro(size: number): string {
+  return `{\\fs${size}\\fad(280,340)\\fscx97\\fscy97\\t(0,360,\\fscx100\\fscy100)}`;
+}
+/** `anchor` 非空时用 \an8\pos 把钩子卡钉在装饰条正下方(见下方 hookTop)。 */
+function hookIntro(size: number, anchor = ""): string {
+  return `{\\fs${size}${anchor}\\fad(200,320)\\fscx92\\fscy92\\t(0,240,\\fscx104\\fscy104)\\t(240,420,\\fscx100\\fscy100)}`;
+}
+
+/**
+ * 卡片自适应:真实转写里标题 p90 45 字符、钩子 p90 55 字符,固定字号必然越出画幅
+ * (上一版渲染里钩子两侧被切掉就是这个原因)。这里在「行数不超过 maxLines」的前提下
+ * 逐步缩小字号,到 floorFactor 倍为止;行宽上限随字号重算,所以缩一次就多放得下一些。
+ * 返回最终字号和按该字号折好的文本;调用方用同一个字号算底牌高度,装饰条才不会错位。
+ */
+function fitCard(
+  text: string,
+  layout: AssLayout,
+  baseSize: number,
+  maxLines: number,
+  floorFactor: number
+): { size: number; wrapped: string } {
+  const floor = Math.max(24, Math.round(baseSize * floorFactor));
+  // 少一行总比多一行好看(两行大卡胜过三行高塔),但只在字号还够大的时候才换
+  const comfort = Math.max(floor, Math.round(baseSize * COMFORT_SIZE_FACTOR));
+  let fallback: { size: number; wrapped: string } | undefined;
+  for (let budget = 1; budget <= maxLines; budget++) {
+    const fit = shrinkToLines(text, layout, baseSize, budget, floor);
+    if (!fit) continue;
+    if (budget === maxLines) fallback = fit;
+    else if (fit.size >= comfort) return fit;
+  }
+  if (fallback) return fallback;
+  return { size: floor, wrapped: wrapCard(text, cardWrapUnits(layout, floor), maxLines) };
+}
+
+/** 从 baseSize 逐档缩小,直到这一段排进 budget 行;缩到 floor 还排不下就返回 undefined。 */
+function shrinkToLines(
+  text: string,
+  layout: AssLayout,
+  baseSize: number,
+  budget: number,
+  floor: number
+): { size: number; wrapped: string } | undefined {
+  for (let size = baseSize; ; size = Math.max(floor, Math.round(size * 0.94))) {
+    const wrapped = wrapCard(text, cardWrapUnits(layout, size), budget);
+    if (wrapped.split("\\N").length <= budget) return { size, wrapped };
+    if (size <= floor) return undefined;
+  }
+}
+
+/** 品牌色胶囊装饰条(纯 \p1 绘图,没有字形,不需要字体覆盖)。 */
+function accentBarEvent(layout: AssLayout, y: number, accentInline: string, fade: string): string {
+  const { halfW, halfH, radius } = accentBarGeometry(layout);
+  return `{\\an5\\pos(${Math.round(layout.playResX / 2)},${Math.round(y)})${fade}\\p1\\bord0\\shad0\\1c${accentInline}}${roundedRectPath(halfW, halfH, radius)}{\\p0}`;
+}
+
+/**
+ * Display-card geometry. The title and the hook are set in the display face
+ * (heavier than the caption face), so their size, box padding and letter
+ * spacing are their own — a card that reused caption metrics read as a
+ * caption line, not as a card.
+ */
+const TITLE_SIZE_FACTOR = 0.9;
+const HOOK_SIZE_FACTOR = 1.28;
+const TITLE_BOX_PAD = 16;
+const HOOK_BOX_PAD = 20;
+/** 卡片与装饰条之间、装饰条与下一张卡之间的留白(脚本像素):整块要读成一个卡片组。 */
+const ACCENT_GAP = 30;
+/** 为少排一行,字号最多让到这个比例;再小就不划算,宁可多一行。 */
+const COMFORT_SIZE_FACTOR = 0.85;
+/** 标题字距(脚本像素):展示字体排小标题时拉开一点更「卡片」 */
+const TITLE_LETTER_SPACING = 3;
+/** libass 行高约为字号的 1.2~1.25 倍:底牌高度要算得出来,好把装饰条锚在牌下方。 */
+const LINE_HEIGHT_FACTOR = 1.25;
+/** 底牌颜色:比旧版实一点(旧 0x73 ≈ 55% 不透明)——大字在花哨画面上压得住。 */
+const PLATE_COLOR = "&H66000000";
+
+/** 底牌上方/下方那道品牌色胶囊的几何:宽度随画幅,圆头由半径决定。 */
+function accentBarGeometry(layout: AssLayout): { halfW: number; halfH: number; radius: number } {
+  const halfH = Math.max(4, Math.round(layout.playResX * 0.0045));
+  return { halfW: Math.round(layout.playResX * 0.06), halfH, radius: halfH };
+}
+
+/** 圆角矩形路径(\p1 绘图坐标,原点在中心);四角用 0.5523r 的贝塞尔近似。 */
+function roundedRectPath(halfW: number, halfH: number, radius: number): string {
+  const r = Math.min(radius, halfW, halfH);
+  const k = Math.round(r * 0.5523);
+  const [x, y] = [halfW, halfH];
+  return [
+    `m ${-(x - r)} ${-y}`,
+    `l ${x - r} ${-y}`,
+    `b ${x - r + k} ${-y} ${x} ${-(y - r + k)} ${x} ${-(y - r)}`,
+    `l ${x} ${y - r}`,
+    `b ${x} ${y - r + k} ${x - r + k} ${y} ${x - r} ${y}`,
+    `l ${-(x - r)} ${y}`,
+    `b ${-(x - r + k)} ${y} ${-x} ${y - r + k} ${-x} ${y - r}`,
+    `l ${-x} ${-(y - r)}`,
+    `b ${-x} ${-(y - r + k)} ${-(x - r + k)} ${-y} ${-(x - r)} ${-y}`,
+  ].join("");
+}
+
+/** 底牌高度估算:行数 × 行高 + 上下内边距。装饰条靠它锚在牌的外侧。 */
+function cardBlockHeight(size: number, lines: number, pad: number): number {
+  return Math.round(lines * size * LINE_HEIGHT_FACTOR) + pad * 2;
+}
+
+function assHeader(style: CaptionStyle, layout: AssLayout, fonts: CardFonts, highlightHex?: string): string[] {
   // 品牌高亮色覆盖默认火焰橙(卡拉OK点亮色 + 开场钩子文字色同源)
   const highlight = (highlightHex && hexToAssColor(highlightHex)) || EMBER_COLOR;
   // karaoke/hormozi: Primary = sung color, Secondary = not-yet-sung; others: plain white
@@ -632,8 +784,8 @@ function assHeader(style: CaptionStyle, layout: AssLayout, fontName: string, hig
     : layout.outline;
   const shadow = style === "hormozi" ? 3 : style === "minimal" || style === "kinetic" ? 1 : 0;
   const captionMarginV = style === "hormozi" ? Math.round(layout.playResY * 0.4) : layout.marginV;
-  const titleSize = Math.round(layout.fontSize * 0.82);
-  const hookSize = Math.round(layout.fontSize * 1.25);
+  const titleSize = Math.round(layout.fontSize * TITLE_SIZE_FACTOR);
+  const hookSize = Math.round(layout.fontSize * HOOK_SIZE_FACTOR);
   return [
     "[Script Info]",
     "ScriptType: v4.00+",
@@ -644,32 +796,120 @@ function assHeader(style: CaptionStyle, layout: AssLayout, fontName: string, hig
     "",
     "[V4+ Styles]",
     "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
-    `Style: Caption,${fontName},${fontSize},${primary},${WHITE_COLOR},${OUTLINE_COLOR},&H7F000000,-1,0,0,0,100,100,0,0,1,${outline},${shadow},2,${layout.marginH},${layout.marginH},${captionMarginV},1`,
-    // title card: opaque-box style (BorderStyle=3) → soft dark plate behind text
-    `Style: Title,${fontName},${titleSize},${WHITE_COLOR},${WHITE_COLOR},&H73000000,&H73000000,-1,0,0,0,100,100,0,0,3,12,0,8,${layout.marginH},${layout.marginH},${titleMarginV(layout)},1`,
-    // opening hook: ember text on a dark plate, big, upper-third (Alignment 8 + high MarginV)
-    `Style: Hook,${fontName},${hookSize},${highlight},${WHITE_COLOR},&H73000000,&H73000000,-1,0,0,0,100,100,0,0,3,14,0,8,${layout.marginH},${layout.marginH},${hookMarginV(layout)},1`,
+    `Style: Caption,${fonts.caption},${fontSize},${primary},${WHITE_COLOR},${OUTLINE_COLOR},&H7F000000,-1,0,0,0,100,100,0,0,1,${outline},${shadow},2,${layout.marginH},${layout.marginH},${captionMarginV},1`,
+    // 标题卡:展示字体 + 不透明底牌(BorderStyle=3),字距拉开一点当小标题排版;
+    // 底牌颜色两边都写,libass 各版本取的是哪一路都能压住(旧版写 &H73)。
+    `Style: Title,${fonts.title},${titleSize},${WHITE_COLOR},${WHITE_COLOR},${PLATE_COLOR},${PLATE_COLOR},-1,0,0,0,100,100,${TITLE_LETTER_SPACING},0,3,${TITLE_BOX_PAD},0,8,${layout.marginH},${layout.marginH},${titleMarginV(layout)},1`,
+    // 开场钩子:品牌色大字压在深底牌上,上三分之一(Alignment 8 + 大 MarginV)
+    `Style: Hook,${fonts.hook},${hookSize},${highlight},${WHITE_COLOR},${PLATE_COLOR},${PLATE_COLOR},-1,0,0,0,100,100,1,0,3,${HOOK_BOX_PAD},0,8,${layout.marginH},${layout.marginH},${hookMarginV(layout)},1`,
+    // 装饰条:纯绘图,不用字形;Alignment 与边距都被 \an5\pos 覆写
+    `Style: Accent,${fonts.title},${titleSize},${WHITE_COLOR},${WHITE_COLOR},&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,5,0,0,0,1`,
     // 双语译文轨:小号白字,主字幕块正下方(整句级,不参与卡拉OK)
-    `Style: Trans,${fontName},${transFontSize(layout)},${WHITE_COLOR},${WHITE_COLOR},${OUTLINE_COLOR},&H7F000000,-1,0,0,0,100,100,0,0,1,${Math.max(2, layout.outline - 1)},0,2,${layout.marginH},${layout.marginH},${transMarginV(layout)},1`,
+    `Style: Trans,${fonts.caption},${transFontSize(layout)},${WHITE_COLOR},${WHITE_COLOR},${OUTLINE_COLOR},&H7F000000,-1,0,0,0,100,100,0,0,1,${Math.max(2, layout.outline - 1)},0,2,${layout.marginH},${layout.marginH},${transMarginV(layout)},1`,
     // AIGC 显式标识:左上角半透明小字(Alignment 7;避开右上角默认水印位)
-    `Style: Aigc,${fontName},${Math.round(layout.fontSize * 0.42)},&H55FFFFFF,${WHITE_COLOR},&H55000000,&H7F000000,0,0,0,0,100,100,0,0,1,2,0,7,${Math.round(layout.marginH * 0.7)},${layout.marginH},${Math.round(layout.playResY * 0.035)},1`,
+    `Style: Aigc,${fonts.caption},${Math.round(layout.fontSize * 0.42)},&H55FFFFFF,${WHITE_COLOR},&H55000000,&H7F000000,0,0,0,0,100,100,0,0,1,2,0,7,${Math.round(layout.marginH * 0.7)},${layout.marginH},${Math.round(layout.playResY * 0.035)},1`,
     "",
     "[Events]",
     "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
   ];
 }
 
-/** Manual title wrapping (no libunibreak in ffmpeg-static): ~14 CJK units/line, max 2 lines. */
-export function wrapTitle(text: string, maxUnits = 28): string {
-  const chars = Array.from(escapeAssText(text));
-  let units = 0;
-  let breakAt = -1;
-  for (let i = 0; i < chars.length; i++) {
-    units += CJK_RE.test(chars[i]) ? 2 : 1;
-    if (units > maxUnits && breakAt === -1) breakAt = i;
+/**
+ * Balanced two-line wrap. Overflow is the hard fault (weighted heavily),
+ * even lines are the aesthetic — so the split stays inside the cap whenever
+ * any split can, and otherwise takes the least-bad one. A tail line holding a
+ * single short word ("… iki") reads as truncated text, so it carries a small
+ * penalty of its own.
+ */
+function wrapBalanced(tokens: string[], maxUnits: number, join: string): string {
+  const gap = join.length;
+  const width = (ts: string[]): number => ts.reduce((u, t, i) => u + widthUnits(t) + (i > 0 ? gap : 0), 0);
+  if (tokens.length < 2 || width(tokens) <= maxUnits) return tokens.join(join);
+  let best = 0;
+  let bestCost = Infinity;
+  for (let i = 1; i < tokens.length; i++) {
+    const a = width(tokens.slice(0, i));
+    const b = width(tokens.slice(i));
+    const overflow = Math.max(0, a - maxUnits) + Math.max(0, b - maxUnits);
+    const lonely = b * 3 < maxUnits ? 6 : 0;
+    const cost = overflow * 40 + Math.abs(a - b) + lonely;
+    if (cost < bestCost) {
+      bestCost = cost;
+      best = i;
+    }
   }
-  if (breakAt === -1) return chars.join("");
-  return `${chars.slice(0, breakAt).join("")}\\N${chars.slice(breakAt).join("")}`;
+  return `${tokens.slice(0, best).join(join)}\\N${tokens.slice(best).join(join)}`;
+}
+
+/**
+ * Manual title/hook wrapping (no libunibreak in ffmpeg-static): at most two
+ * lines, balanced. CJK has no word boundary and breaks per character; Latin
+ * breaks on spaces only — a per-character cut split a Turkish title
+ * ("… iğdı / rlı çığlık") mid-word, which reads as a rendering bug.
+ */
+export function wrapTitle(text: string, maxUnits = 28): string {
+  const clean = escapeAssText(text).trim();
+  if (!clean) return "";
+  if (CJK_RE.test(clean)) return wrapBalanced(Array.from(clean), maxUnits, "");
+  const tokens = clean.split(/\s+/);
+  // 单个长词(URL、德语复合词)没有可用的空格切点,只能按字切
+  if (tokens.length === 1 && widthUnits(tokens[0]) > maxUnits) return wrapBalanced(Array.from(tokens[0]), maxUnits, "");
+  return wrapBalanced(tokens, maxUnits, " ");
+}
+
+/** 把一个没有空格切点的长串(URL、超长单词)按宽度单位硬切成 ≤ cap 的片段。 */
+function splitByWidth(text: string, cap: number): string[] {
+  const out: string[] = [];
+  let cur = "";
+  for (const ch of text) {
+    if (cur && widthUnits(cur + ch) > cap) {
+      out.push(cur);
+      cur = ch;
+    } else {
+      cur += ch;
+    }
+  }
+  if (cur) out.push(cur);
+  return out;
+}
+
+/**
+ * 卡片折行:先贪心铺行,保证**每一行都不超过 cap**(超长单词按字硬切),行数超预算就
+ * 返回超行的结果,让 `fitCard` 继续缩字号。`wrapTitle` 的平衡折行只切一刀(最多两行),
+ * 所以一条 89 字的钩子在字号下限上仍然是两行、仍然越出画幅——这道硬上限才是保证。
+ * 行数落在预算内时改用平衡折行,排版更整齐。
+ */
+function wrapCard(text: string, cap: number, maxLines: number): string {
+  const clean = escapeAssText(text).trim();
+  if (!clean) return "";
+  const join = CJK_RE.test(clean) ? "" : " ";
+  const tokens = join === "" ? Array.from(clean) : clean.split(/\s+/);
+  // 没有空格切点的一整串(URL、德语复合词、工具名):只能按字硬切,不能原样返回
+  if (tokens.length < 2) return widthUnits(clean) > cap ? splitByWidth(clean, cap).join("\\N") : clean;
+  const lines: string[] = [];
+  let cur = "";
+  for (const token of tokens) {
+    if (widthUnits(token) > cap) {
+      if (cur) {
+        lines.push(cur);
+        cur = "";
+      }
+      lines.push(...splitByWidth(token, cap));
+      continue;
+    }
+    const next = cur ? `${cur}${join}${token}` : token;
+    if (widthUnits(next) <= cap) cur = next;
+    else {
+      lines.push(cur);
+      cur = token;
+    }
+  }
+  if (cur) lines.push(cur);
+  if (lines.length <= maxLines) {
+    const balanced = wrapBalanced(tokens, cap, join).split("\\N");
+    if (balanced.every((l) => widthUnits(l) <= cap)) return balanced.join("\\N");
+  }
+  return lines.join("\\N");
 }
 
 function dialogue(startSec: number, endSec: number, text: string): string {
@@ -882,22 +1122,48 @@ export function buildCaptionAss(
   style: CaptionStyle = "karaoke",
   options: CaptionOptions = {}
 ): string {
-  const fontName = options.fontName ?? fontNameForWords(words);
+  const captionFont = options.fontName ?? fontNameForWords(words);
+  const titleText = options.titleCard?.text.trim() ?? "";
+  const hookText = options.openingHook?.text.trim() ?? "";
+  // 每个轨挑自己那份文字的字体:中文片的土耳其语标题不该用 CJK 字面
+  // (Source Han 的 ğ ş ı 是 .notdef 豆腐块,见 BUNDLED_FONT_FAMILY 注释)
+  const fonts: CardFonts = {
+    caption: captionFont,
+    title: titleText ? displayFontForText(titleText) : captionFont,
+    hook: hookText ? displayFontForText(hookText) : captionFont,
+  };
   const highlightHex = isValidHex(options.highlightHex) ? options.highlightHex : undefined;
+  const accent = hexToAssInline(highlightHex ?? DEFAULT_HIGHLIGHT_HEX) ?? EMBER_INLINE;
   const events: string[] = [];
+  /** 有标题卡时,钩子卡要接在装饰条下方;否则仍旧按 Style 的固定 MarginV 悬在上三分之一。 */
+  let hookTop: number | undefined;
 
-  if (options.titleCard && options.titleCard.text.trim()) {
+  if (titleText && options.titleCard) {
     const tc = options.titleCard;
+    // 真实标题 p90 45 字符:字号先按卡片尺寸给,排不下就自动缩,绝不越出画幅
+    const fit = fitCard(titleText, layout, Math.round(layout.fontSize * TITLE_SIZE_FACTOR), 2, 0.7);
+    const lines = fit.wrapped.split("\\N").length;
+    // 卡下沿外侧的品牌色胶囊:锚在底牌下方,不随行数压到文字
+    const barY = titleMarginV(layout) + cardBlockHeight(fit.size, lines, TITLE_BOX_PAD) + ACCENT_GAP;
+    hookTop = barY + ACCENT_GAP;
     events.push(
-      `Dialogue: 1,${toAssTime(0)},${toAssTime(tc.durationSec)},Title,,0,0,0,,${wrapTitle(tc.text)}`
+      `Dialogue: 0,${toAssTime(0)},${toAssTime(tc.durationSec)},Accent,,0,0,0,,${accentBarEvent(layout, barY, accent, "\\fad(280,340)")}`,
+      `Dialogue: 1,${toAssTime(0)},${toAssTime(tc.durationSec)},Title,,0,0,0,,${titleIntro(fit.size)}${fit.wrapped}`
     );
   }
 
-  // Opening hook (layer 2, above title & captions): the teaser, faded in/out.
-  if (options.openingHook && options.openingHook.text.trim()) {
+  // Opening hook (layer 2, above title & captions): the teaser, springs in.
+  if (hookText && options.openingHook) {
     const hk = options.openingHook;
+    // 真实钩子 p50 39 / p90 55 字符,三行以内让字号自己让位
+    const fit = fitCard(hookText, layout, Math.round(layout.fontSize * HOOK_SIZE_FACTOR), 3, 0.6);
+    // 装饰条只在标题卡下沿留一条:钩子上方再放一条会变成两道同色的短线,读起来像出错
+    const anchor =
+      hookTop === undefined
+        ? ""
+        : `\\an8\\pos(${Math.round(layout.playResX / 2)},${Math.round(hookTop)})`;
     events.push(
-      `Dialogue: 2,${toAssTime(0)},${toAssTime(hk.durationSec)},Hook,,0,0,0,,{\\fad(220,300)}${wrapTitle(hk.text)}`
+      `Dialogue: 2,${toAssTime(0)},${toAssTime(hk.durationSec)},Hook,,0,0,0,,${hookIntro(fit.size, anchor)}${fit.wrapped}`
     );
   }
 
@@ -941,7 +1207,7 @@ export function buildCaptionAss(
       const tag = speakerTag(unit);
       if (style === "hormozi") {
         // 大字爆点:短块顶入 + 块内逐词卡拉OK点亮;拉丁词全大写(CJK 不受影响)
-        const caps = unit.map((w) => ({ ...w, text: w.text.toUpperCase() }));
+        const caps = unit.map((w) => ({ ...w, text: upperForLang(w.text, options.lang) }));
         events.push(dialogue(start, end, tag + HORMOZI_INTRO + karaokeText(caps)));
       } else if (style === "minimal") {
         // 动态极简:短块轻顶入,块内至多 1 处品牌色高亮(关键词/数字优先)
@@ -975,7 +1241,7 @@ export function buildCaptionAss(
     }
   }
 
-  return [...assHeader(style, layout, fontName, highlightHex), ...events, ""].join("\n");
+  return [...assHeader(style, layout, fonts, highlightHex), ...events, ""].join("\n");
 }
 
 /** Back-compat wrapper (karaoke style). Omitted fontName means the script-appropriate bundled face. */

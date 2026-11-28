@@ -14,8 +14,10 @@ import {
   mergeKeywordWords,
   wrapTitle,
   fontNameForWords,
+  displayFontForText,
   BUNDLED_FONT_FAMILY,
   LATIN_FONT_FAMILY,
+  DISPLAY_FONT_FAMILY,
   VERTICAL_LAYOUT,
   HORIZONTAL_LAYOUT,
 } from "../subtitle";
@@ -222,14 +224,19 @@ describe("title card", () => {
       titleCard: { text: "半杯水都不渗?", durationSec: 12.5 },
     });
     expect(ass).toContain("Style: Title,");
-    expect(ass).toContain("Dialogue: 1,0:00:00.00,0:00:12.50,Title,,0,0,0,,半杯水都不渗?");
+    // 事件自带 \fs 覆写:卡片按自己的长度缩字号,不能靠 Style 的固定字号
+    expect(ass).toMatch(/^Dialogue: 1,0:00:00\.00,0:00:12\.50,Title,,0,0,0,,\{\\fs\d+.*\}半杯水都不渗\?$/m);
   });
 
   it("title-only ASS works with zero caption words", () => {
     const ass = buildCaptionAss([], 0, VERTICAL_LAYOUT, "karaoke", {
       titleCard: { text: "标题", durationSec: 5 },
     });
-    expect(ass.match(/^Dialogue:/gm)).toHaveLength(1);
+    // 标题卡 + 卡片下方那条品牌色装饰条
+    const events = ass.match(/^Dialogue:/gm) ?? [];
+    expect(events).toHaveLength(2);
+    expect(ass).toMatch(/^Dialogue: 1,.*,Title,/m);
+    expect(ass).toMatch(/^Dialogue: 0,.*,Accent,/m);
   });
 });
 
@@ -240,7 +247,7 @@ describe("opening hook", () => {
       openingHook: { text: "倒半杯水会怎样?", durationSec: 2.2 },
     });
     expect(ass).toContain("Style: Hook,");
-    expect(ass).toContain("Dialogue: 2,0:00:00.00,0:00:02.20,Hook,,0,0,0,,{\\fad(220,300)}倒半杯水会怎样?");
+    expect(ass).toMatch(/^Dialogue: 2,0:00:00\.00,0:00:02\.20,Hook,,0,0,0,,\{\\fs\d+.*\}倒半杯水会怎样\?$/m);
   });
 
   it("hook coexists with the title card and captions (distinct layers)", () => {
@@ -267,6 +274,105 @@ describe("opening hook", () => {
     });
     const hookLine = ass.split("\n").find((l) => l.includes(",Hook,")) ?? "";
     expect(hookLine).toContain("\\N");
+  });
+
+  it("anchors the hook under the accent bar when a title card is present", () => {
+    const withTitle = buildCaptionAss([w("你", 0, 1)], 0, VERTICAL_LAYOUT, "karaoke", {
+      titleCard: { text: "标题", durationSec: 12 },
+      openingHook: { text: "钩子句", durationSec: 2.2 },
+    });
+    const hookLine = withTitle.split("\n").find((l) => l.includes(",Hook,")) ?? "";
+    expect(hookLine).toContain(`\\an8\\pos(${Math.round(VERTICAL_LAYOUT.playResX / 2)},`);
+    // 只有一张装饰条:钩子上方再来一条会读成两道短线
+    expect(withTitle.match(/,Accent,,/g)).toHaveLength(1);
+
+    const hookOnly = buildCaptionAss([w("你", 0, 1)], 0, VERTICAL_LAYOUT, "karaoke", {
+      openingHook: { text: "钩子句", durationSec: 2.2 },
+    });
+    const hookOnlyLine = hookOnly.split("\n").find((l) => l.includes(",Hook,")) ?? "";
+    expect(hookOnlyLine).not.toContain("\\pos(");
+    expect(hookOnly).not.toContain(",Accent,,");
+  });
+});
+
+describe("card auto-fit", () => {
+  /** 与 cardWrapUnits 同一条公式:该字号下一行最多放多少宽度单位。 */
+  const capAt = (size: number): number =>
+    Math.floor((VERTICAL_LAYOUT.playResX - VERTICAL_LAYOUT.marginH * 2) / (size * 0.56));
+  const units = (s: string): number => Array.from(s).reduce((u, ch) => u + (/[぀-鿿가-힯]/.test(ch) ? 2 : 1), 0);
+
+  const cardOf = (ass: string, tag: string): { size: number; lines: string[] } => {
+    const line = ass.split("\n").find((l) => l.includes(`,${tag},,`)) ?? "";
+    const body = line.slice(line.indexOf("}") + 1);
+    return { size: Number(/\\fs(\d+)/.exec(line)?.[1] ?? 0), lines: body.split("\\N") };
+  };
+
+  // 真实转写里的长度:钩子 p50 39 / p90 55 / 最长 88 字符,标题 p90 45
+  const HOOKS = [
+    "Kimse bu dükkânı devralmak istemiyor",
+    "«Kirayı bile çıkaramıyorum» diyor, iki dükkânı var",
+    "«Kirayı bile çıkaramıyorum» diyor, iki dükkânı var ama ikisi de borç içinde yüzüyor",
+  ];
+  const TITLES = [
+    "Kira üç ayda iki katına çıktı",
+    "Şişli'de ışıklar söndü; ığdırlı çığlık",
+    "İstanbul'un göbeğinde otuz yıllık esnaf, üç ayda kepenk kapattı",
+  ];
+
+  it("never lets a real Turkish hook or title run past the frame", () => {
+    for (const hook of HOOKS) {
+      for (const title of TITLES) {
+        const ass = buildCaptionAss([w("İşte", 0, 1)], 0, VERTICAL_LAYOUT, "karaoke", {
+          titleCard: { text: title, durationSec: 12 },
+          openingHook: { text: hook, durationSec: 6 },
+        });
+        for (const tag of ["Title", "Hook"] as const) {
+          const { size, lines } = cardOf(ass, tag);
+          const cap = capAt(size);
+          expect(size, `${tag} "${hook}"`).toBeGreaterThanOrEqual(24);
+          for (const l of lines) expect(units(l), `${tag} "${l}" @fs${size}`).toBeLessThanOrEqual(cap);
+        }
+      }
+    }
+  });
+
+  it("keeps the hook at three lines at most and the title at two", () => {
+    const ass = buildCaptionAss([w("İşte", 0, 1)], 0, VERTICAL_LAYOUT, "karaoke", {
+      titleCard: { text: TITLES[2], durationSec: 12 },
+      openingHook: { text: HOOKS[2], durationSec: 6 },
+    });
+    expect(cardOf(ass, "Title").lines.length).toBeLessThanOrEqual(2);
+    expect(cardOf(ass, "Hook").lines.length).toBeLessThanOrEqual(3);
+  });
+
+  it("prefers a second line over shrinking a short hook into a tower", () => {
+    const ass = buildCaptionAss([w("İşte", 0, 1)], 0, VERTICAL_LAYOUT, "karaoke", {
+      openingHook: { text: HOOKS[0], durationSec: 6 },
+    });
+    const { size, lines } = cardOf(ass, "Hook");
+    expect(lines).toHaveLength(2);
+    // 为少一行最多让到 0.85 倍基准字号(78 × 1.28)
+    expect(size).toBeGreaterThanOrEqual(Math.round(VERTICAL_LAYOUT.fontSize * 1.28 * 0.85));
+  });
+
+  it("breaks a Latin card on spaces, never mid-word", () => {
+    const title = "Şişli'de ışıklar söndü; ığdırlı çığlık";
+    const ass = buildCaptionAss([w("İşte", 0, 1)], 0, VERTICAL_LAYOUT, "karaoke", {
+      titleCard: { text: title, durationSec: 12 },
+    });
+    const words = title.split(" ");
+    for (const line of cardOf(ass, "Title").lines) {
+      for (const token of line.split(" ")) expect(words).toContain(token);
+    }
+  });
+
+  it("hard-breaks a single word that cannot fit a line on its own", () => {
+    const ass = buildCaptionAss([w("İşte", 0, 1)], 0, VERTICAL_LAYOUT, "karaoke", {
+      openingHook: { text: "Çıkaramıyorum".repeat(6), durationSec: 6 },
+    });
+    const { size, lines } = cardOf(ass, "Hook");
+    expect(lines.length).toBeGreaterThan(1);
+    for (const l of lines) expect(units(l)).toBeLessThanOrEqual(capAt(size));
   });
 });
 
@@ -440,8 +546,20 @@ describe("caption font follows the script", () => {
     expect(buildCaptionAss(words, 0, VERTICAL_LAYOUT)).toContain(`Style: Caption,${BUNDLED_FONT_FAMILY},`);
   });
 
-  it("falls back to the CJK face when there is nothing to sample", () => {
-    expect(fontNameForWords([])).toBe(BUNDLED_FONT_FAMILY);
+  it("falls back to the Latin face when there is nothing to sample", () => {
+    // 没有词表时旧逻辑选 CJK 面,于是无词片段的土耳其语标题整条变豆腐块
+    expect(fontNameForWords([])).toBe(LATIN_FONT_FAMILY);
+  });
+
+  it("gives the title and hook the display face on Latin, the CJK face on CJK", () => {
+    expect(displayFontForText("Şişli'de ışıklar söndü")).toBe(DISPLAY_FONT_FAMILY);
+    expect(displayFontForText("半杯水都不渗?")).toBe(BUNDLED_FONT_FAMILY);
+    // 同一个片段的标题卡和字幕可以不是同一张脸
+    const tr = buildCaptionAss([w("Değil", 0, 1)], 0, VERTICAL_LAYOUT, "karaoke", {
+      titleCard: { text: "Kira iki katına çıktı", durationSec: 12 },
+    });
+    expect(tr).toContain(`Style: Title,${DISPLAY_FONT_FAMILY},`);
+    expect(tr).toContain(`Style: Caption,${LATIN_FONT_FAMILY},`);
   });
 
   it("lets an explicit fontName win over the automatic pick", () => {
@@ -449,6 +567,20 @@ describe("caption font follows the script", () => {
     expect(buildCaptionAss(words, 0, VERTICAL_LAYOUT, "karaoke", { fontName: "Custom Face" }))
       .toContain("Style: Caption,Custom Face,");
     expect(buildKaraokeAss(words, 0, VERTICAL_LAYOUT, "Custom Face")).toContain("Style: Caption,Custom Face,");
+  });
+});
+
+describe("Turkish casing", () => {
+  it("uppercases hormozi blocks with the Turkish rules (i → İ, not I)", () => {
+    const ass = buildCaptionAss([w("işte", 0, 1), w("ışık", 1, 2)], 0, VERTICAL_LAYOUT, "hormozi", { lang: "tr" });
+    expect(ass).toContain("İŞTE");
+    expect(ass).toContain("IŞIK");
+    expect(ass).not.toContain("IŞTE"); // locale-blind toUpperCase 的结果
+  });
+
+  it("keeps the locale-blind uppercase for other languages", () => {
+    const ass = buildCaptionAss([w("işte", 0, 1)], 0, VERTICAL_LAYOUT, "hormozi", { lang: "en" });
+    expect(ass).toContain("IŞTE");
   });
 });
 
@@ -486,11 +618,17 @@ function fontHasGlyph(file: string, codePoint: number): boolean {
   return false;
 }
 
-describe("bundled Latin font covers Turkish", () => {
-  const latin = join(__dirname, "..", "..", "..", "resources", "fonts", "NotoSans-Bold.ttf");
+describe("bundled Latin fonts cover Turkish", () => {
+  const fonts = join(__dirname, "..", "..", "..", "resources", "fonts");
   it("has every Turkish-only letter burned captions need", () => {
     for (const ch of "ıİğĞşŞ") {
-      expect(fontHasGlyph(latin, ch.codePointAt(0)!)).toBe(true);
+      expect(fontHasGlyph(join(fonts, "NotoSans-Bold.ttf"), ch.codePointAt(0)!)).toBe(true);
+    }
+  });
+
+  it("has them in the display face too (title/hook)", () => {
+    for (const ch of "ıİğĞşŞ") {
+      expect(fontHasGlyph(join(fonts, "Montserrat-ExtraBold.ttf"), ch.codePointAt(0)!)).toBe(true);
     }
   });
 });

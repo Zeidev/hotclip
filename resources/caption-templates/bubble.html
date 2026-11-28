@@ -3,6 +3,24 @@
 <head>
 <meta charset="utf-8" />
 <style>
+  /* Bundled faces (resources/fonts, OFL) via the same relative layout in dev
+     and in the packaged app (extraResources keeps fonts/ beside
+     caption-templates/). Noto Sans carries the full Latin set incl. Turkish
+     ı İ ğ ş; Source Han Sans SC is Latin-1 only, so it must not answer first
+     for a Latin script — the old stack did exactly that and Turkish captions
+     fell through to whatever the machine had installed. */
+  @font-face {
+    font-family: "Noto Sans";
+    src: url("../fonts/NotoSans-Bold.ttf") format("truetype");
+    font-weight: 700 900;
+    font-display: block;
+  }
+  @font-face {
+    font-family: "Source Han Sans SC";
+    src: url("../fonts/SourceHanSansSC-Bold.otf") format("opentype");
+    font-weight: 700 900;
+    font-display: block;
+  }
   /* Transparent stage: the compositor overlays this window onto the video. */
   html, body { margin: 0; padding: 0; background: transparent; overflow: hidden; }
   #stage { position: absolute; inset: 0; }
@@ -15,7 +33,7 @@
     gap: 0.18em;
     width: 92%;
     transform: translate(-50%, -50%);
-    font-family: "Source Han Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif;
+    font-family: "Noto Sans", "Source Han Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif;
     font-weight: 800;
     line-height: 1.25;
   }
