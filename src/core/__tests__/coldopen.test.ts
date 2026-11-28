@@ -1,11 +1,15 @@
 import { describe, it, expect } from "vitest";
 import {
   planColdOpen,
+  planColdOpenDetailed,
   planFlashForward,
   flashWindow,
+  coldOpenMaterial,
   coldOpenQuoteText,
   COLD_OPEN_MAX_SEC,
   COLD_OPEN_MIN_SEC,
+  COLD_OPEN_QUOTE_MIN_LEAD_SEC,
+  COLD_OPEN_SKIP_NEAR_START_SEC,
   FLASH_LEAD_SEC,
   FLASH_TAIL_SEC,
   FLASH_MAX_SEC,
@@ -72,8 +76,8 @@ describe("planColdOpen", () => {
     // 实测样例(项目 59242a58 #7):切片 1392.8s 起,开场是另一段铺垫,钩子句
     // 「ilk gün beni ban'lasana」在 1400.4s(离切片开头 7.6s)。前置后这句会在 7.6 秒后
     // 原样重播,按常量注释里的通行口径(重复间隔 <10-15s 太机械)照样跳过。
-    // 这是本路径唯一可能真出片的一类候选;要把阈值放到 3 秒以内才会放行——那时先删掉
-    // 这条测试,把重复间隔的取舍当成一个明确的产品决定。
+    // 这是 hook 路径(素材 = 片段首句)的取舍;coldOpenQuote 素材另走 2 秒守卫,
+    // 因为那条字段的定义就是「中段那句」(见 planColdOpenDetailed 的测试)。
     const late = [
       at("lan", 1392.8, 1393.1),
       at("oğlum", 1393.1, 1393.6),
@@ -287,6 +291,75 @@ describe("coldOpenQuote(cold-open 预览句的选择与回退)", () => {
   it("hook 是画面描述(moment 通道)、无新字段 → 匹配不到 → null,与今天一致", () => {
     const visual = { hook: "Şüpheli bakış, 'you sure' diyaloğu." };
     expect(planColdOpen(clipWords, coldOpenQuoteText(visual)!, clipStart)).toBeNull();
+  });
+
+  it("coldOpenMaterial 带上出处:quote 优先、hook 兜底、都没有则 undefined", () => {
+    expect(coldOpenMaterial({ hook: "开场句", coldOpenQuote: "中段那句" })).toEqual({
+      text: "中段那句",
+      source: "quote",
+    });
+    expect(coldOpenMaterial({ hook: "开场句", coldOpenQuote: "   " })).toEqual({
+      text: "开场句",
+      source: "hook",
+    });
+    expect(coldOpenMaterial({})).toBeUndefined();
+    expect(coldOpenMaterial(undefined)).toBeUndefined();
+  });
+});
+
+// 2026-11 实测:整批 47 条成片只有 1 条真出了前置,而选段数据里 coldOpenQuote
+// 明明有值——静默失败无处可查。根因是守卫口径:quote 的定义就是「片段中段最炸、
+// 但不在开头」的一句,却套着给 hook(= 提示词定义的开场句)定的 10 秒 near-start
+// 守卫,于是 13-20 秒切片里 1.8-9.8 秒处的合法引文整批被丢(40 条真实候选死 11 条,
+// 另一个 40 条死 11 条)。现在守卫按出处给:coldOpenQuote 2 秒、hook 仍 10 秒,
+// 并且每次都把「为什么没做」写进决策结果(导出回执的 coldOpenSkipped 用它)。
+describe("planColdOpenDetailed(守卫按出处给 + 失败原因)", () => {
+  const clipStart = 100;
+  // 前 4 秒铺垫,引文落在切片开头 4 秒处
+  const clipWords = [...words("开场白铺垫一二三", clipStart), ...words("直接倒半杯水都不带渗", 104)];
+  const quote = "直接倒半杯水都不带渗";
+
+  it("quote 口径(2 秒守卫):4 秒处的引文放行——旧 10 秒守卫会把它整批拒掉", () => {
+    const d = planColdOpenDetailed(clipWords, quote, clipStart, COLD_OPEN_QUOTE_MIN_LEAD_SEC);
+    expect(d.plan).not.toBeNull();
+    expect(d.plan!.startSec).toBeCloseTo(104, 3);
+    expect(d.skipped).toBeUndefined();
+    // 同一句话走 hook 口径仍然被拒:两条路径的差别只在这一处
+    const asHook = planColdOpenDetailed(clipWords, quote, clipStart, COLD_OPEN_SKIP_NEAR_START_SEC);
+    expect(asHook.plan).toBeNull();
+    expect(asHook.skipped).toBe("near-start");
+  });
+
+  it("planColdOpen 是它的无原因入口,结论逐字相同(旧调用点不受影响)", () => {
+    expect(planColdOpen(clipWords, quote, clipStart)).toBeNull();
+    expect(planColdOpen(clipWords, quote, clipStart, COLD_OPEN_QUOTE_MIN_LEAD_SEC)).toEqual(
+      planColdOpenDetailed(clipWords, quote, clipStart, COLD_OPEN_QUOTE_MIN_LEAD_SEC).plan
+    );
+  });
+
+  it("失败原因逐条可查:没有素材 / 没有词流 / 匹配不到", () => {
+    expect(planColdOpenDetailed(clipWords, "  ", clipStart).skipped).toBe("no-material");
+    expect(planColdOpenDetailed([], quote, clipStart).skipped).toBe("no-words");
+    expect(planColdOpenDetailed(clipWords, "转写里根本没有这句", clipStart).skipped).toBe("unmatched");
+  });
+
+  it("失败原因:引文就是切口那句(at-start)与贴着开场(near-start)分开报", () => {
+    // 引文逐字落在切口首词上(LLM 把首句填进了 quote 字段)
+    const atStart = planColdOpenDetailed(clipWords, "开场白铺垫一二三", clipStart, COLD_OPEN_QUOTE_MIN_LEAD_SEC);
+    expect(atStart.plan).toBeNull();
+    expect(atStart.skipped).toBe("at-start");
+    // 引文在 1.5 秒处:0.5 秒之外但仍在 2 秒守卫内
+    const near = [...words("开场", clipStart), ...words(quote, 101.5)];
+    const nearD = planColdOpenDetailed(near, quote, clipStart, COLD_OPEN_QUOTE_MIN_LEAD_SEC);
+    expect(nearD.plan).toBeNull();
+    expect(nearD.skipped).toBe("near-start");
+  });
+
+  it("失败原因:命中但迷你片不足 MIN → too-short", () => {
+    const tiny = [...words("很长的铺垫内容一直在说话不停地说", clipStart), ...words("炸", 115)];
+    const d = planColdOpenDetailed(tiny, "炸", clipStart, COLD_OPEN_QUOTE_MIN_LEAD_SEC);
+    expect(d.plan).toBeNull();
+    expect(d.skipped).toBe("too-short");
   });
 });
 

@@ -49,33 +49,100 @@ export function coldOpenQuoteText(meta?: {
   hook?: string;
   coldOpenQuote?: string;
 }): string | undefined {
-  return (meta?.coldOpenQuote ?? "").trim() || (meta?.hook ?? "").trim() || undefined;
+  return coldOpenMaterial(meta)?.text;
+}
+
+/** 前置素材的出处:`quote` = coldOpenQuote(定义上不是片段第一句);`hook` = 退回开场句。 */
+export interface ColdOpenMaterial {
+  text: string;
+  source: "quote" | "hook";
+}
+
+/**
+ * 前置素材与出处(纯函数):coldOpenQuote 优先、hook 兜底,与 coldOpenQuoteText
+ * 同一套取舍。出处决定 near-start 守卫用哪个口径——守卫在 quote 上套 10 秒会
+ * 把合法引文整批丢掉(见 COLD_OPEN_QUOTE_MIN_LEAD_SEC)。
+ */
+export function coldOpenMaterial(meta?: {
+  hook?: string;
+  coldOpenQuote?: string;
+}): ColdOpenMaterial | undefined {
+  const quote = (meta?.coldOpenQuote ?? "").trim();
+  if (quote) return { text: quote, source: "quote" };
+  const hook = (meta?.hook ?? "").trim();
+  return hook ? { text: hook, source: "hook" } : undefined;
+}
+
+/**
+ * coldOpenQuote 的 near-start 守卫。这个字段的**定义**就是「片段中段最炸、
+ * 但不在开头的一句」(见选段提示词),所以只要它不落在开场里就该成立;
+ * 10 秒的守卫是给 hook(= 提示词定义的开场句)用的。把 10 秒套在 quote 上,
+ * 13-20 秒的切片里 1.8-9.8 秒处的合法引文会被整批丢掉——实测 40 条真实候选
+ * 11 条这样死,整批导出 47 条里只有 1 条真的出了前置。
+ */
+export const COLD_OPEN_QUOTE_MIN_LEAD_SEC = 2;
+
+/** 没做前置的原因(进导出回执;静默失败等于没做)。 */
+export type ColdOpenSkip =
+  /** meta 里既没有 coldOpenQuote 也没有 hook。 */
+  | "no-material"
+  /** 这条切片没有词流(纯画面/无法转写),反查无从下手。 */
+  | "no-words"
+  /** 引文在词流里定位不到(LLM 引用与转写对不上)。 */
+  | "unmatched"
+  /** 定位到的就是切口那一句:前置等于把开场连着重播。 */
+  | "at-start"
+  /** 定位到了,但离切片开头还在守卫内。 */
+  | "near-start"
+  /** 收口后迷你片不足 COLD_OPEN_MIN_SEC。 */
+  | "too-short"
+  /** 拼接片:迷你片跨了被剪掉的空隙(不该把剪掉的内容当钩子放回来)。 */
+  | "outside-piece"
+  /** 只开了爆点闪现,但全程没有显著响度峰(视觉钩子无从下手)。 */
+  | "no-peak"
+  /** 定位到了也去拼了,但拼接/编码失败(已回退成原片,不拖垮该条)。 */
+  | "render-failed";
+
+export interface ColdOpenDecision {
+  plan: ColdOpenPlan | null;
+  skipped?: ColdOpenSkip;
 }
 
 /**
  * 决定这条切片的 cold-open 片段:在切片词流里反查钩子句(与选段同一套
  * 引用对齐),不满足任一条件返回 null(前置是锦上添花,宁可不做不可做错):
  * - 钩子句定位失败(LLM 引用偶尔与转写有出入)
- * - 钩子句离切片开头太近(已经是开场,重复没意义)
+ * - 钩子句离切片开头太近(已经是开场,重复没意义;守卫长度按出处给)
  * - 片段过短;过长则截到 MAX(按词边界收口)
+ *
+ * `minLeadSec` 由调用方按素材出处选:hook 用 COLD_OPEN_SKIP_NEAR_START_SEC,
+ * coldOpenQuote 用 COLD_OPEN_QUOTE_MIN_LEAD_SEC。缺省保持历史口径(10 秒)。
  */
-export function planColdOpen(
+export function planColdOpenDetailed(
   clipWords: TranscriptWord[],
   hookText: string,
-  clipStartSec: number
-): ColdOpenPlan | null {
+  clipStartSec: number,
+  minLeadSec: number = COLD_OPEN_SKIP_NEAR_START_SEC
+): ColdOpenDecision {
   const hook = (hookText ?? "").trim();
-  if (!hook || clipWords.length === 0) return null;
+  if (!hook) return { plan: null, skipped: "no-material" };
+  if (clipWords.length === 0) return { plan: null, skipped: "no-words" };
+  const lead = Math.max(0, minLeadSec);
   const index = buildTokenIndex(clipWords);
   let m = matchQuote(index, hook, hook);
-  if (m && m.startSec - clipStartSec < COLD_OPEN_SKIP_NEAR_START_SEC) {
+  const firstOffset = m ? m.startSec - clipStartSec : null;
+  if (m && firstOffset! < lead) {
     // 同一句话在开头也出现过(转写复读/口头禅)时,第一次命中的是开场那次——
     // 那次确实「重复没意义」,但中段这次仍是全片最炸的钩子句:从窗口外再
     // 找一次,别把合法候选白白丢掉。词跨窗口边界命中时按仍然太近处理。
-    m = matchQuote(index, hook, hook, clipStartSec + COLD_OPEN_SKIP_NEAR_START_SEC);
-    if (m && m.startSec - clipStartSec < COLD_OPEN_SKIP_NEAR_START_SEC) m = null;
+    m = matchQuote(index, hook, hook, clipStartSec + lead);
+    if (m && m.startSec - clipStartSec < lead) m = null;
   }
-  if (!m) return null;
+  if (!m) {
+    if (firstOffset === null) return { plan: null, skipped: "unmatched" };
+    // 0.5 秒内 = 切口那一句本身;更远一点只是「贴着开场」,分开报才好排查
+    return { plan: null, skipped: firstOffset < 0.5 ? "at-start" : "near-start" };
+  }
 
   let endSec = m.endSec;
   if (endSec - m.startSec > COLD_OPEN_MAX_SEC) {
@@ -87,8 +154,18 @@ export function planColdOpen(
     }
     endSec = snapped;
   }
-  if (endSec - m.startSec < COLD_OPEN_MIN_SEC) return null;
-  return { startSec: m.startSec, endSec };
+  if (endSec - m.startSec < COLD_OPEN_MIN_SEC) return { plan: null, skipped: "too-short" };
+  return { plan: { startSec: m.startSec, endSec } };
+}
+
+/** 只要结论不要原因的旧入口(历史调用与测试用);口径与历史一致。 */
+export function planColdOpen(
+  clipWords: TranscriptWord[],
+  hookText: string,
+  clipStartSec: number,
+  minLeadSec?: number
+): ColdOpenPlan | null {
+  return planColdOpenDetailed(clipWords, hookText, clipStartSec, minLeadSec).plan;
 }
 
 /** 闪现片段:峰值前带一点铺垫帧、峰值后留一点余韵(下限,实际按词边界扩,见 flashWindow)。 */

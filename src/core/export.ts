@@ -24,7 +24,16 @@ import {
 } from "./cut";
 import { measurePieceColors, planPieceColorGrades } from "./color-match";
 import { detectFileOnsets, repeatBeatGrid } from "./beat";
-import { planColdOpen, planFlashForward, coldOpenQuoteText, FLASH_SKIP_NEAR_START_SEC } from "./coldopen";
+import {
+  planColdOpenDetailed,
+  planFlashForward,
+  coldOpenMaterial,
+  COLD_OPEN_SKIP_NEAR_START_SEC,
+  COLD_OPEN_QUOTE_MIN_LEAD_SEC,
+  FLASH_SKIP_NEAR_START_SEC,
+  type ColdOpenPlan,
+  type ColdOpenSkip,
+} from "./coldopen";
 import { ZOOM_PUNCH_END } from "./autozoom";
 import { computeJumpCut, snapOuterEdgesToQuiet, BREATH_PAD_SEC } from "./gaps";
 import { perturbLayout } from "../shared/perturb";
@@ -320,6 +329,11 @@ export interface ClipRenderOutcome {
   sensitiveMutes?: number;
   /** 高潮前置迷你片时长(秒);没开/钩子定位失败/被守卫跳过为 null。 */
   coldOpenSec: number | null;
+  /**
+   * 没做出前置的原因(见 coldopen 的 ColdOpenSkip);做成前置或压根没开时为
+   * 空。加这个字段是因为「开了开关、成片里看不到、也查不到为什么」无法排查。
+   */
+  coldOpenSkipped?: ColdOpenSkip;
   /** True 表示前置的迷你片是「爆点闪现」(0.3-1s 画面钩子)而非钩子句。 */
   flashForward: boolean;
   /** True when the AI teaser was burned in as an opening hook. */
@@ -1364,15 +1378,19 @@ export async function exportClips(
       // 高潮前置(cold-open):钩子句剪成迷你片拼到正片前——前 3 秒决定完播,
       // 到原位置原样重复是直播切片圈通行做法;任一步失败回退原片,绝不拖垮该条
       let coldOpenSec: number | null = null;
-      let coldOpenPlan: ReturnType<typeof planColdOpen> = null;
+      let coldOpenPlan: ColdOpenPlan | null = null;
       // 迷你片是「爆点闪现」而非钩子句时为 true(回执要区分两种开场形态)
       let flashForwardUsed = false;
-      // 冷开场预览句的优先级:coldOpenQuote(选段时明确标出的「中段最炸的一句」)
+      // 没做出前置的原因(进回执)。静默失败等于没做:实测整批 47 条成片只有
+      // 1 条真出了前置,而选段数据里 coldOpenQuote 明明有值,当时无处可查。
+      let coldOpenSkipped: ColdOpenSkip | undefined;
+      // 前置素材与出处:coldOpenQuote(选段时明确标出的「中段最炸的一句」)
       // 优先;它缺席时退回 meta.hook,与旧版逐字一致。两者都在 meta(证据链字段),
-      // 不在顶层——读错位置会让高潮前置永远不触发。
+      // 不在顶层——读错位置会让高潮前置永远不触发。出处还决定 near-start 守卫用
+      // 哪个口径(见 COLD_OPEN_QUOTE_MIN_LEAD_SEC)。
       // 注意 meta.hook 在无台词品类里是画面描述而非引文(见 moment prompt),
       // 那种情况 matchQuote 本就匹配不到,和改前一样安全地回退成不前置。
-      const coldOpenHook = coldOpenQuoteText(clip.meta);
+      const coMaterial = coldOpenMaterial(clip.meta);
       if (!audioOnly && !webStyle && (options.flashForward || clip.flashForward || options.coldOpen)) {
         // 爆点闪现优先:两个开关同开时,视觉钩子是更强的差异化(全网仅
         // 0.04% 切片有 visual hook);闪不出来(全程无显著峰)回退钩子句。
@@ -1396,14 +1414,29 @@ export async function exportClips(
             clip.words ?? []
           );
           flashForwardUsed = coldOpenPlan !== null;
+          if (!flashForwardUsed && !options.coldOpen) coldOpenSkipped = "no-peak";
         }
-        if (!coldOpenPlan && options.coldOpen && coldOpenHook && clip.words && clip.words.length > 0) {
-          coldOpenPlan = planColdOpen(clip.words, coldOpenHook, clip.startSec);
+        if (!coldOpenPlan && options.coldOpen) {
+          if (!coMaterial) coldOpenSkipped = "no-material";
+          else if (!clip.words || clip.words.length === 0) coldOpenSkipped = "no-words";
+          else {
+            // 守卫按出处给:quote 的定义就是「中段那句」,10 秒守卫会把 13-20 秒
+            // 切片里 1.8-9.8 秒的合法引文整批拒掉(实测 40 条候选死 11 条)。
+            const decision = planColdOpenDetailed(
+              clip.words,
+              coMaterial.text,
+              clip.startSec,
+              coMaterial.source === "quote" ? COLD_OPEN_QUOTE_MIN_LEAD_SEC : COLD_OPEN_SKIP_NEAR_START_SEC
+            );
+            coldOpenPlan = decision.plan;
+            coldOpenSkipped = decision.skipped;
+          }
           // 拼接片:迷你片是从源片单独切一刀,必须整个落在某一段内,
           // 否则会把被剪掉的空隙内容当作钩子重新放进成片
           // (爆点闪现从保留段里挑窗,天然满足,无需再验)
           if (coldOpenPlan && stitched && !withinOnePiece(pieces, coldOpenPlan.startSec, coldOpenPlan.endSec)) {
             coldOpenPlan = null;
+            coldOpenSkipped = "outside-piece";
           }
         }
         // 迷你片两端是真实切点:词时间戳若是估的(SRT 导入按字符均分),窗口
@@ -1541,6 +1574,9 @@ export async function exportClips(
             return false;
           });
           if (ok) coldOpenSec = miniOutDur - seamFadeSec;
+          // 定位到了、也进过渲染,但拼接那一步失败(已回退成原片)——回执要能
+          // 说出「不是没定位到,是拼失败了」,否则又说成静默失败
+          else coldOpenSkipped = "render-failed";
         }
       }
 
@@ -1863,6 +1899,7 @@ export async function exportClips(
         color,
         sensitiveMutes: sensitiveMuteRanges?.length ?? 0,
         coldOpenSec,
+        coldOpenSkipped: coldOpenSec === null ? coldOpenSkipped : undefined,
         flashForward: flashForwardUsed,
         openingHookBurned: Boolean(openingHook),
         translatedLines: transLines.length,
