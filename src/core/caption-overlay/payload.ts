@@ -4,7 +4,7 @@
  * fusion reuse the proven ASS pipeline logic, so web captions and libass
  * captions break identically. Pure — the Electron renderer lives in main/.
  */
-import { groupWordsIntoLines, mergeKeywordWords, CAPTION_HOLD_MAX_SEC, planReadableCaptions, type CaptionReadabilityOptions, type AssLayout } from "../subtitle";
+import { groupWordsIntoLines, mergeKeywordWords, lowerForLang, CAPTION_HOLD_MAX_SEC, planReadableCaptions, type CaptionReadabilityOptions, type AssLayout } from "../subtitle";
 import { isValidHex, lightenHex, DEFAULT_HIGHLIGHT_HEX } from "../brand";
 import type { TranscriptWord } from "../../shared/api-types";
 import type { ColorRenderPlan } from "../color";
@@ -78,9 +78,11 @@ export function buildOverlayPayload(
   layout: AssLayout,
   options: CaptionReadabilityOptions & { keywords?: string[]; forcedBreaks?: number[]; highlightHex?: string } = {}
 ): OverlayPayload {
-  const fused = mergeKeywordWords(words, options.keywords ?? []);
+  const fused = mergeKeywordWords(words, options.keywords ?? [], options.lang);
+  // 关键词比对折叠必须跟着语言走:土耳其语的「İstanbul」用默认 toLowerCase()
+  // 会折成 i+U+0307,配不上 ASR 写的 istanbul(与 subtitle.ts 同一套规则)。
   const keywordSet = new Set(
-    (options.keywords ?? []).map((k) => k.toLowerCase()).filter(Boolean)
+    (options.keywords ?? []).map((k) => lowerForLang(k, options.lang)).filter(Boolean)
   );
   const planned = options.readability ? planReadableCaptions(fused, layout.maxLineUnits, options.forcedBreaks, options.endSec, options.lang) : undefined;
   const grouped = planned ? planned.map((line) => line.words) : groupWordsIntoLines(fused, layout.maxLineUnits, options.forcedBreaks, options.lang).filter(
@@ -103,7 +105,7 @@ export function buildOverlayPayload(
         text: w.text,
         startMs: Math.round(w.startSec * 1000),
         endMs: Math.round(w.endSec * 1000),
-        keyword: keywordSet.has(w.text.toLowerCase()),
+        keyword: keywordSet.has(lowerForLang(w.text, options.lang)),
         speaker: w.speaker,
       })),
     };

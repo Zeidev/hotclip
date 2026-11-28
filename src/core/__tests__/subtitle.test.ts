@@ -183,6 +183,40 @@ describe("keywordText", () => {
   });
 });
 
+describe("keyword matching under Turkish case folding", () => {
+  // LLM 写的大写专名 vs ASR 写的小写正文:差异只在 İ/I 的折叠规则
+  const LATIN = [w("istanbul", 0, 1), w("çok", 1, 2), w("güzel", 2, 3)];
+  const captionLine = (ass: string): string => ass.split("\n").find((l) => l.startsWith("Dialogue: 0,")) ?? "";
+  const HIGHLIGHT = "{\\c&H0D6EFF&\\fscx108\\fscy108}";
+
+  it("highlights a Turkish keyword under lang: tr", () => {
+    expect(keywordText(LATIN, ["İstanbul"], undefined, "tr")).toContain(`${HIGHLIGHT}istanbul`);
+    // 反方向:正文写 İzmir,关键词写小写
+    expect(keywordText([w("İzmir", 0, 1)], ["izmir"], undefined, "tr")).toContain("\\fscx108");
+    // 另一对:无点 I → ı,BÜYÜK 写法同样要命中小写正文
+    expect(keywordText([w("ışık", 0, 1)], ["IŞIK"], undefined, "tr")).toContain("\\fscx108");
+  });
+
+  it("keeps today's locale-blind behaviour for en and for no lang", () => {
+    for (const lang of ["en", undefined] as const) {
+      // "İstanbul".toLowerCase() 折成 i+U+0307 → 配不上 "istanbul",高亮不亮
+      expect(keywordText(LATIN, ["İstanbul"], undefined, lang)).toBe("istanbul çok güzel");
+    }
+    // 英文既有的忽略大小写不受影响
+    expect(keywordText([w("Amazing", 0, 1)], ["amazing"], undefined, "en")).toContain("\\fscx108");
+  });
+
+  it("threads lang from the style pipeline down into the match", () => {
+    const tr = buildCaptionAss(LATIN, 0, VERTICAL_LAYOUT, "keyword", { keywords: ["İstanbul"], lang: "tr" });
+    expect(captionLine(tr)).toContain(`${HIGHLIGHT}istanbul`);
+    // minimal 走另一条路径(mergeKeywordWords + minimalText):同样要跟上语言
+    const minimal = buildCaptionAss(LATIN, 0, VERTICAL_LAYOUT, "minimal", { keywords: ["İstanbul"], lang: "tr" });
+    expect(captionLine(minimal)).toContain(`${HIGHLIGHT}istanbul`);
+    const en = buildCaptionAss(LATIN, 0, VERTICAL_LAYOUT, "keyword", { keywords: ["İstanbul"], lang: "en" });
+    expect(captionLine(en)).not.toContain("\\fscx108");
+  });
+});
+
 describe("groupWordsIntoLines punctuation breaks", () => {
   it("starts a new line after sentence-final punctuation", () => {
     const words = [w("你好。", 0, 1), w("再", 1, 2), w("见", 2, 3)];

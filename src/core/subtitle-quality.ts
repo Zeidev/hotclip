@@ -80,7 +80,7 @@ export function lintSubtitleTimeline(
 
   const validWords = ordered.filter((word) => Number.isFinite(word.startSec) && Number.isFinite(word.endSec) && word.endSec > word.startSec);
   const displayWords = style === "keyword" || style === "minimal"
-    ? mergeKeywordWords(validWords, keywords)
+    ? mergeKeywordWords(validWords, keywords, options.lang)
     : validWords;
   for (const word of displayWords) {
     if (widthUnits(word.text) > maxUnits) {

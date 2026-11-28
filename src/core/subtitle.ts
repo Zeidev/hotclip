@@ -157,11 +157,22 @@ const LATIN_LINE_END_STOP: Record<"tr" | "en", Set<string>> = {
   ]),
 };
 
+/**
+ * 关键词/停用词比对用的小写折叠:比的两侧必须走同一套规则,否则 LLM 写出
+ * 的大写专名(「İstanbul」)永远匹配不上 ASR 的小写正文(「istanbul」)——
+ * 高亮就这么静默丢掉,不报错也不打日志。土耳其语走 locale 折叠
+ * (İ→i、I→ı,与 hook-quality 同一套规则);其余语言保持 toLowerCase(),
+ * 英文/中文行为逐字节不变。纯函数,可单测。
+ */
+export function lowerForLang(text: string, lang: AppLang | undefined): string {
+  return lang === "tr" ? text.toLocaleLowerCase("tr") : text.toLowerCase();
+}
+
 /** 去掉标点后再比对:ASR 常把逗号粘在词尾(「ve,」)。 */
 function foldStopWord(text: string, lang: "tr" | "en"): string {
   const bare = text.replace(/[^\p{L}\p{N}]+/gu, "");
   // 土耳其语折叠:İ→i、I→ı(与 hook-quality 同一套规则)
-  return lang === "tr" ? bare.toLocaleLowerCase("tr") : bare.toLowerCase();
+  return lowerForLang(bare, lang);
 }
 
 /**
@@ -276,7 +287,7 @@ export function planReadableCaptions(
     const sameSpeaker = previous && new Set([...previous, ...line].map((w) => w.speaker ?? -1)).size === 1;
     const crosses = previous && breaks.some((b) => b > previous[0].startSec && b <= start + 1e-6);
     if (short && sameSpeaker && !crosses && start >= prevEnd - 0.001 && start - prevEnd <= 0.25 &&
-        lineWidthUnits([...previous, ...line], keywords) <= maxUnits) previous.push(...line);
+        lineWidthUnits([...previous, ...line], keywords, lang) <= maxUnits) previous.push(...line);
     else merged.push([...line]);
   }
   return merged.map((line, i) => {
@@ -347,7 +358,7 @@ export function groupWordsIntoLines(
       forced = true;
       bi++;
     }
-    const wUnits = keywordScaled(w.text, keywords) ? widthUnits(w.text) * KEYWORD_WIDTH_SCALE : widthUnits(w.text);
+    const wUnits = keywordScaled(w.text, keywords, lang) ? widthUnits(w.text) * KEYWORD_WIDTH_SCALE : widthUnits(w.text);
     const prev = line[line.length - 1];
     const gapBreak = prev !== undefined && w.startSec - prev.endSec > GAP_BREAK_SEC;
     const speakerBreak = prev !== undefined && prev.speaker !== w.speaker && (prev.speaker !== undefined || w.speaker !== undefined);
@@ -374,7 +385,7 @@ export function groupWordsIntoLines(
           // 下一轮就会把连词单独晾成一行——比行尾留个连词更难看。这种情况
           // 不退,照宽度切(中文粒子路径不受影响,行为不变)。
           const stranded = useLatin &&
-            lineWidthUnits(tail, keywords) +
+            lineWidthUnits(tail, keywords, lang) +
               (tail.length > 0 && needsSpaceAfter(tail[tail.length - 1].text, w.text) ? 1 : 0) +
               wUnits >
               maxLineUnits;
@@ -384,7 +395,7 @@ export function groupWordsIntoLines(
       flush();
       if (carry.length > 0) {
         line = carry;
-        units = lineWidthUnits(carry, keywords);
+        units = lineWidthUnits(carry, keywords, lang);
       }
     }
     line.push(w);
@@ -404,7 +415,7 @@ export function groupWordsIntoLines(
  * Merge each run of words covered by a keyword into ONE word so line breaking
  * can never split a keyword (which would silently kill its highlight).
  */
-export function mergeKeywordWords(words: TranscriptWord[], keywords: string[]): TranscriptWord[] {
+export function mergeKeywordWords(words: TranscriptWord[], keywords: string[], lang?: AppLang): TranscriptWord[] {
   if (keywords.length === 0 || words.length === 0) return words;
   const spans: Array<{ from: number; to: number }> = [];
   let joined = "";
@@ -414,10 +425,10 @@ export function mergeKeywordWords(words: TranscriptWord[], keywords: string[]): 
     spans.push({ from, to: joined.length });
     if (needsSpaceAfter(words[i].text, words[i + 1]?.text)) joined += " ";
   }
-  const haystack = joined.toLowerCase();
+  const haystack = lowerForLang(joined, lang);
   const covered = new Array<boolean>(words.length).fill(false);
   for (const kw of keywords) {
-    const needle = kw.trim().toLowerCase();
+    const needle = lowerForLang(kw.trim(), lang);
     if (!needle) continue;
     for (let at = haystack.indexOf(needle); at !== -1; at = haystack.indexOf(needle, at + 1)) {
       const to = at + needle.length;
@@ -465,11 +476,11 @@ export function needsSpaceAfter(current: string, next: string | undefined): bool
 /** 关键词高亮在 ASS 里是 \fscx108,行宽必须按放大后的字形算。 */
 const KEYWORD_WIDTH_SCALE = 1.08;
 
-function keywordScaled(text: string, keywords: string[]): boolean {
+function keywordScaled(text: string, keywords: string[], lang?: AppLang): boolean {
   if (keywords.length === 0) return false;
-  const t = text.toLowerCase();
+  const t = lowerForLang(text, lang);
   return keywords.some((k) => {
-    const kw = k.trim().toLowerCase();
+    const kw = lowerForLang(k.trim(), lang);
     return kw.length > 0 && t.includes(kw);
   });
 }
@@ -479,11 +490,11 @@ function keywordScaled(text: string, keywords: string[]): boolean {
  * 断行只看 widthUnits(w.text) 会漏掉空格(5 个词的拉丁行少算近 20%)和
  * 高亮放大,行尾就顶出画面。纯函数,可单测。
  */
-export function lineWidthUnits(line: TranscriptWord[], keywords: string[] = []): number {
+export function lineWidthUnits(line: TranscriptWord[], keywords: string[] = [], lang?: AppLang): number {
   let units = 0;
   for (let i = 0; i < line.length; i++) {
     const w = widthUnits(line[i].text);
-    units += keywordScaled(line[i].text, keywords) ? w * KEYWORD_WIDTH_SCALE : w;
+    units += keywordScaled(line[i].text, keywords, lang) ? w * KEYWORD_WIDTH_SCALE : w;
     if (i + 1 < line.length && needsSpaceAfter(line[i].text, line[i + 1].text)) units += 1;
   }
   return units;
@@ -919,9 +930,16 @@ function dialogue(startSec: number, endSec: number, text: string): string {
 /**
  * Keyword style: mark which words fall inside any keyword occurrence, then
  * wrap those runs with a color+scale override. Matching runs on the joined
- * line text (same spacing rules as display), case-insensitive.
+ * line text (same spacing rules as display), case-insensitive — `lang`
+ * selects the folding rule, so a Turkish keyword keeps its highlight on ASR
+ * text that spells it lower-case (see lowerForLang).
  */
-export function keywordText(line: TranscriptWord[], keywords: string[], highlightHex?: string): string {
+export function keywordText(
+  line: TranscriptWord[],
+  keywords: string[],
+  highlightHex?: string,
+  lang?: AppLang
+): string {
   // 品牌高亮色覆盖默认火焰橙(行内 \c 覆写形式)
   const highlightInline = (highlightHex && hexToAssInline(highlightHex)) || EMBER_INLINE;
   // joined text + each word's [start,end) position inside it
@@ -933,10 +951,10 @@ export function keywordText(line: TranscriptWord[], keywords: string[], highligh
     spans.push({ from, to: joined.length });
     if (needsSpaceAfter(line[i].text, line[i + 1]?.text)) joined += " ";
   }
-  const haystack = joined.toLowerCase();
+  const haystack = lowerForLang(joined, lang);
   const covered = new Array<boolean>(line.length).fill(false);
   for (const kw of [...new Set(keywords)].sort((a, b) => b.length - a.length)) {
-    const needle = kw.trim().toLowerCase();
+    const needle = lowerForLang(kw.trim(), lang);
     if (!needle) continue;
     for (let at = haystack.indexOf(needle); at !== -1; at = haystack.indexOf(needle, at + 1)) {
       const to = at + needle.length;
@@ -1061,7 +1079,12 @@ const DIGIT_TOKEN_RE = /[0-9][0-9.,]*%?/;
  * 都没有就全白。高亮 = 品牌色 + 8% 放大(与 keyword 风格同款强调语汇)。
  * 纯函数,可单测。
  */
-export function minimalText(line: TranscriptWord[], keywords: string[], highlightHex?: string): string {
+export function minimalText(
+  line: TranscriptWord[],
+  keywords: string[],
+  highlightHex?: string,
+  lang?: AppLang
+): string {
   const highlightInline = (highlightHex && hexToAssInline(highlightHex)) || EMBER_INLINE;
   // 关键词覆盖判定(与 keywordText 同一套拼接/匹配规则)
   const spans: Array<{ from: number; to: number }> = [];
@@ -1072,10 +1095,10 @@ export function minimalText(line: TranscriptWord[], keywords: string[], highligh
     spans.push({ from, to: joined.length });
     if (needsSpaceAfter(line[i].text, line[i + 1]?.text)) joined += " ";
   }
-  const haystack = joined.toLowerCase();
+  const haystack = lowerForLang(joined, lang);
   const covered = new Array<boolean>(line.length).fill(false);
   for (const kw of [...new Set(keywords)].sort((a, b) => b.length - a.length)) {
-    const needle = kw.trim().toLowerCase();
+    const needle = lowerForLang(kw.trim(), lang);
     if (!needle) continue;
     for (let at = haystack.indexOf(needle); at !== -1; at = haystack.indexOf(needle, at + 1)) {
       const to = at + needle.length;
@@ -1191,7 +1214,7 @@ export function buildCaptionAss(
   if (style === "pop" || style === "hormozi" || style === "minimal" || style === "kinetic") {
     const maxUnits = captionMaxLineUnits(style, layout);
     // 动态极简与 keyword 同款:先把关键词连成一个词,断块永远不劈开高亮词
-    const chunkWords = style === "minimal" ? mergeKeywordWords(words, options.keywords ?? []) : words;
+    const chunkWords = style === "minimal" ? mergeKeywordWords(words, options.keywords ?? [], options.lang) : words;
     // minimal 会给命中词加 108% 放大,行宽要按放大后的字形算;其余风格不缩放关键词
     const scaleKeywords = style === "minimal" ? (options.keywords ?? []) : [];
     const planned = options.readability ? planReadableCaptions(chunkWords, maxUnits, forcedBreaks, options.endSec, options.lang, scaleKeywords) : undefined;
@@ -1211,7 +1234,7 @@ export function buildCaptionAss(
         events.push(dialogue(start, end, tag + HORMOZI_INTRO + karaokeText(caps)));
       } else if (style === "minimal") {
         // 动态极简:短块轻顶入,块内至多 1 处品牌色高亮(关键词/数字优先)
-        events.push(dialogue(start, end, tag + MINIMAL_INTRO + minimalText(unit, options.keywords ?? [], highlightHex)));
+        events.push(dialogue(start, end, tag + MINIMAL_INTRO + minimalText(unit, options.keywords ?? [], highlightHex, options.lang)));
       } else if (style === "kinetic") {
         // 逐词动力:块不进动画,每个词在自己的时刻淡入;当前词放大换色
         events.push(dialogue(start, end, tag + kineticText(unit, unit[0].startSec, highlightHex)));
@@ -1222,7 +1245,7 @@ export function buildCaptionAss(
     }
   } else {
     // keyword style: fuse keyword runs first so line breaks can't split them
-    const lineWords = style === "keyword" ? mergeKeywordWords(words, options.keywords ?? []) : words;
+    const lineWords = style === "keyword" ? mergeKeywordWords(words, options.keywords ?? [], options.lang) : words;
     // keyword 风格把命中词渲染成 108% 宽(见 keywordText),行宽须跟着算
     const scaleKeywords = style === "keyword" ? (options.keywords ?? []) : [];
     const planned = options.readability ? planReadableCaptions(lineWords, layout.maxLineUnits, forcedBreaks, options.endSec, options.lang, scaleKeywords) : undefined;
@@ -1236,7 +1259,8 @@ export function buildCaptionAss(
       const nextStart = lines[i + 1]?.[0].startSec;
       const end =
         (planned?.[i].endSec ?? (nextStart !== undefined ? Math.min(nextStart, lastEnd + CAPTION_HOLD_MAX_SEC) : lastEnd)) - clipStartSec;
-      const text = style === "karaoke" ? karaokeText(line) : keywordText(line, options.keywords ?? [], highlightHex);
+      const text =
+        style === "karaoke" ? karaokeText(line) : keywordText(line, options.keywords ?? [], highlightHex, options.lang);
       events.push(dialogue(start, end, speakerTag(line) + text));
     }
   }

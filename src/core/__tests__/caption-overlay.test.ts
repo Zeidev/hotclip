@@ -31,6 +31,17 @@ describe("buildOverlayPayload", () => {
     expect(flat.find((x) => x.text === "你看")?.keyword).toBe(false);
   });
 
+  it("folds Turkish keywords by locale, so İstanbul matches the ASR spelling", () => {
+    const tr = [w("istanbul", 0, 0.4), w("çok", 0.4, 0.8), w("güzel", 0.8, 1.2)];
+    const marked = (lang: "tr" | "en"): boolean | undefined =>
+      buildOverlayPayload(tr, VERTICAL_LAYOUT, { keywords: ["İstanbul"], lang })
+        .lines.flatMap((l) => l.words)
+        .find((x) => x.text === "istanbul")?.keyword;
+    expect(marked("tr")).toBe(true);
+    // 英文仍是 locale-blind 的旧行为:"İstanbul".toLowerCase() 配不上 istanbul
+    expect(marked("en")).toBe(false);
+  });
+
   it("respects forced breaks (jump-cut splice points)", () => {
     const tight = [w("一", 0, 0.3), w("二", 0.3, 0.6), w("三", 0.6, 0.9)];
     const p = buildOverlayPayload(tight, VERTICAL_LAYOUT, { forcedBreaks: [0.6] });
