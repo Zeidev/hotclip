@@ -4,7 +4,7 @@ import {
   ALIGN_OUTLIER_SEC,
   ALIGN_PROMPT_CHARS,
   alignmentLooksSafe,
-  clampToSpan,
+  fitToSpan,
   groupAlignSpans,
   planAlignSpans,
   type AlignSkipReason,
@@ -117,29 +117,81 @@ describe("planAlignSpans", () => {
   });
 });
 
-describe("clampToSpan", () => {
+describe("fitToSpan", () => {
   const original = [word("merhaba", 10, 10.5), word("dünya", 10.5, 11)];
 
   it("cuts a word the decoder stretched over the pause that follows the cue", () => {
     const refined = [word("merhaba", 10.1, 10.6), word("dünya", 10.6, 16)];
-    const fitted = clampToSpan(original, refined, 10, 11);
-    expect(fitted[1]).toMatchObject({ text: "dünya", startSec: 10.6, endSec: 11 });
-    expect(fitted[0]).toEqual(refined[0]);
+    const fitted = fitToSpan(original, refined, 10, 11);
+    expect(fitted?.[1]).toMatchObject({ text: "dünya", startSec: 10.6, endSec: 11 });
+    expect(fitted?.[0]).toEqual(refined[0]);
   });
 
   it("cuts a word the decoder pulled before the cue", () => {
-    const fitted = clampToSpan(original, [word("merhaba", 8, 10.2), word("dünya", 10.2, 10.9)], 10, 11);
-    expect(fitted[0]).toMatchObject({ startSec: 10, endSec: 10.2 });
+    const fitted = fitToSpan(original, [word("merhaba", 8, 10.2), word("dünya", 10.2, 10.9)], 10, 11);
+    expect(fitted?.[0]).toMatchObject({ startSec: 10, endSec: 10.2 });
   });
 
-  it("keeps the estimated time when nothing of the word fits the window", () => {
-    const fitted = clampToSpan(original, [word("merhaba", 10.1, 10.6), word("dünya", 12, 12.4)], 10, 11);
-    expect(fitted[1]).toEqual(original[1]);
+  it("trims a word the decoder overlapped with the next one", () => {
+    // "başlamaya" ran 0.8 s past the start of "gerek" in a real decode.
+    const refined = [word("başlamaya", 10.68, 11.5), word("gerek", 10.7, 10.94)];
+    const fitted = fitToSpan([word("başlamaya", 10.5, 11), word("gerek", 11, 11.5)], refined, 10, 12);
+    // "gerek" keeps its real start; the earlier word is cut back to it.
+    expect(fitted?.[0]).toMatchObject({ startSec: 10.68, endSec: 10.7 });
+    expect(fitted?.[1]).toEqual(refined[1]);
+  });
+
+  it("keeps the order when the decoder put a word before its predecessor", () => {
+    // The two decodes contradict each other; the earlier word's span wins and
+    // the later word is pushed after it rather than the cue being thrown away.
+    const fitted = fitToSpan(original, [word("merhaba", 10.4, 10.8), word("dünya", 10.2, 10.9)], 10, 11);
+    expect(fitted?.[0]).toEqual(word("merhaba", 10.4, 10.8));
+    expect(fitted?.[1]).toMatchObject({ text: "dünya", startSec: 10.8, endSec: 10.9 });
+  });
+
+  it("interpolates a word the decoder put outside its window", () => {
+    const fitted = fitToSpan(original, [word("merhaba", 10.1, 10.6), word("dünya", 12, 12.4)], 10, 11);
+    expect(fitted?.[0]).toEqual(word("merhaba", 10.1, 10.6));
+    expect(fitted?.[1]).toMatchObject({ text: "dünya", startSec: 10.6, endSec: 11, timingSource: "interpolated" });
+  });
+
+  it("gives the tail of an under-declared cue the room that is left", () => {
+    // Real shape: the cue's own text runs past the cue's declared end, so the
+    // last words fall outside the window and only a sliver of room remains.
+    const original = [word("bir", 10, 10.5), word("iki", 10.5, 11), word("üç", 11, 11.5), word("dört", 11.5, 12)];
+    const refined = [word("bir", 10.1, 10.5), word("iki", 10.5, 10.9), word("üç", 11.2, 11.4), word("dört", 11.4, 11.6)];
+    const fitted = fitToSpan(original, refined, 10, 11);
+    expect(fitted?.slice(2)).toEqual([
+      { ...original[2], startSec: 10.9, endSec: 10.95, timingSource: "interpolated" },
+      { ...original[3], startSec: 10.95, endSec: 11, timingSource: "interpolated" },
+    ]);
+  });
+
+  it("places a squeezed word as a sliver rather than dropping the cue", () => {
+    const three = [word("bir", 10, 10.4), word("iki", 10.4, 10.8), word("üç", 10.8, 11)];
+    const outside = [word("bir", 20, 20.4), word("iki", 20.4, 20.8), word("üç", 20.8, 21)];
+    const fitted = fitToSpan(three, outside, 10, 10.1);
+    expect(fitted?.map((w) => w.timingSource)).toEqual(["interpolated", "interpolated", "interpolated"]);
+    expect(fitted?.[0].startSec).toBe(10);
+    expect(fitted?.[2].endSec).toBeCloseTo(10.1, 3);
+    expect(fitted?.every((w) => w.endSec > w.startSec)).toBe(true);
+  });
+
+  it("still places a word when the window has no room left at all", () => {
+    // The lint tolerates 0.05 s of overlap; a millisecond sliver stays inside it.
+    const fitted = fitToSpan(original, [word("merhaba", 10, 11), word("dünya", 20, 21)], 10, 11);
+    expect(fitted?.[0]).toEqual(word("merhaba", 10, 11));
+    expect(fitted?.[1]).toMatchObject({ startSec: 11, timingSource: "interpolated" });
+    expect(fitted![1].endSec - fitted![1].startSec).toBeCloseTo(0.001, 4);
+  });
+
+  it("refuses a word list of a different length", () => {
+    expect(fitToSpan(original, [word("merhaba", 10, 11)], 10, 11)).toBeNull();
   });
 
   it("leaves words already inside their window untouched", () => {
     const refined = [word("merhaba", 10, 10.5), word("dünya", 10.5, 11)];
-    expect(clampToSpan(original, refined, 10, 11)).toEqual(refined);
+    expect(fitToSpan(original, refined, 10, 11)).toEqual(refined);
   });
 });
 
@@ -190,5 +242,10 @@ describe("alignmentLooksSafe", () => {
   it("refuses zero-length or non-finite times", () => {
     expect(alignmentLooksSafe(original, [word("merhaba", 10, 10), word("dünya", 10.5, 11)])).toBe(false);
     expect(alignmentLooksSafe(original, [word("merhaba", Number.NaN, 10.5), word("dünya", 10.5, 11)])).toBe(false);
+  });
+
+  it("does not judge an interpolated word by its distance from the estimate", () => {
+    const far = { ...word("dünya", 20, 21), timingSource: "interpolated" as const };
+    expect(alignmentLooksSafe(original, [word("merhaba", 10.2, 10.6), far])).toBe(true);
   });
 });

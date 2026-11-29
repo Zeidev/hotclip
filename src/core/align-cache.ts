@@ -18,7 +18,7 @@ import type { ClipAlignmentResult } from "./align";
 import { pruneCache } from "./transcribe/cache";
 
 /** Bump when the cached shape or the accepted-timing policy changes. */
-export const ALIGN_CACHE_VERSION = 1;
+export const ALIGN_CACHE_VERSION = 4;
 /**
  * Cap the cache directory; oldest entries are pruned on write. An entry is one
  * decode window and windows are subtitle cues, so a single clip can add dozens

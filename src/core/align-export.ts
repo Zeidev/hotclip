@@ -15,7 +15,7 @@
  *    audio is concatenated into one WAV: the pause between two cues is not in
  *    the decoder's audio at all, and a clip-wide window lets the sentence before
  *    the pause stretch over it (see planAlignSpans). Span = cue ∩ piece ∩ clip,
- *    and clampToSpan keeps each word inside it;
+ *    and fitToSpan holds each cue's words inside it;
  *  - whisper.cpp pays a large fixed startup per process (about 25 s on a Pascal
  *    CUDA build), so spans are batched into one process per prompt-sized chunk
  *    instead of one process per clip or per cue;
@@ -53,8 +53,12 @@ const ALIGN_MIN_WORDS = 3;
 const ALIGN_MIN_SPAN_SEC = 1.5;
 /** A cue window smaller than this gets no decode of its own (its words stay estimated). */
 const ALIGN_MIN_CUE_SEC = 0.5;
-/** A word whose clamped span collapses below this keeps its estimated time instead. */
+/** A word whose clamped span collapses below this becomes an interpolated sliver. */
 export const ALIGN_MIN_WORD_SEC = 0.05;
+/** The overlap the subtitle lint tolerates before it calls a pair an error. */
+export const ALIGN_OVERLAP_SEC = 0.05;
+/** Narrowest sliver a word the window squeezed out may still occupy. */
+const ALIGN_HOLE_MIN_SEC = 0.001;
 
 /** One subtitle cue's own span in the source file. */
 export interface AlignCueSpan {
@@ -119,7 +123,7 @@ interface AlignSpan {
  * clip-wide window hands the pause to the sentence before it and the jump cut
  * loses the only silences it can cut on (measured: five real pauses over 0.6 s
  * became zero). With one window per cue the damage is bounded by the cue, and
- * clampToSpan holds every word inside it.
+ * fitToSpan holds every word inside it.
  */
 export function planAlignSpans(targets: readonly ExportAlignTarget[], skipped?: Map<number, AlignSkipReason>): AlignSpan[] {
   const out: AlignSpan[] = [];
@@ -160,28 +164,101 @@ export function planAlignSpans(targets: readonly ExportAlignTarget[], skipped?: 
 }
 
 /**
- * Hold every refined word inside its own decode window. The decoder's word ends
- * run to the next token's start, so a window's last word otherwise stretches
- * over the pause that follows it (or over the seam to the next concatenated
- * cue) and reports speech where the audio is silent. A word that cannot fit its
- * window at all keeps its original estimated time — better an honest estimate
- * than a fabricated second.
+ * Fit one window's refined words into the window: same words, same order, every
+ * time inside the cue (bar the millisecond a squeezed sliver may poke past it)
+ * and none of them overlapping.
  *
- * Pure; returns a list aligned index-for-index with `refined` (same lengths,
- * same texts as `original`).
+ * Why each rule exists (all measured on real exports):
+ *  - Window: the decoder's word ends run to the next token's start, so a
+ *    window's last word otherwise stretches over the pause that follows it (or
+ *    over the seam to the next concatenated cue) and reports speech where the
+ *    audio is silent.
+ *  - Monotonic, non-overlapping: the decoder gets this wrong on hard words
+ *    ("başlamaya" ran 0.8 s past the start of "gerek"), and the subtitle lint
+ *    calls every such pair an error — an export then reports status "error"
+ *    over twelve timing complaints.
+ *  - Kept words stay put; the rest are interpolated between their neighbours.
+ *    Refusing a whole cue because one word could not be placed cost a measured
+ *    40% of the aligned words (86 → 52 of 102) while still leaving the other
+ *    words' real times on the table. Interpolated words are labelled
+ *    "interpolated", so the receipt and the lint still say which times are not
+ *    measured.
+ *  - A word the window squeezed out gets a narrow sliver instead of taking the
+ *    cue down with it. This is not hypothetical: an imported cue's declared end
+ *    runs short of the speech it holds (measured: "…gelmem şu anda." spills
+ *    0.9 s past its cue), so the cue's own tail is *outside* the window and the
+ *    naively fitted words have no room left at all.
+ *
+ * Pure; returns words index-for-index with `refined`, or null when the lists do
+ * not map onto each other.
  */
-export function clampToSpan(
+export function fitToSpan(
   original: readonly TranscriptWord[],
   refined: readonly TranscriptWord[],
   startSec: number,
   endSec: number
-): TranscriptWord[] {
+): TranscriptWord[] | null {
+  if (refined.length !== original.length) return null;
+  const n = refined.length;
+  const slots: Array<{ start: number; end: number } | null> = new Array(n).fill(null);
+
+  // 1) Place every word the decoder timed, in order, strictly without overlap.
+  //    A word that cannot be placed at all becomes a hole.
+  let previous = -1;
+  let previousEnd = startSec;
+  for (let i = 0; i < n; i++) {
+    let start = Math.max(refined[i].startSec, startSec);
+    let end = Math.min(Math.max(refined[i].endSec, start + ALIGN_MIN_WORD_SEC), endSec);
+    if (end - start < ALIGN_MIN_WORD_SEC) continue;
+    if (previous >= 0 && previousEnd > start) {
+      // The decoder overlapped this word with the one before it. Shortening the
+      // earlier word keeps this one's real start — and a real start is what the
+      // cut points and the captions are built on, so it wins even when the
+      // earlier word is left with nothing but a sliver. Only a true inversion
+      // (this word starting before the previous one's start) is pushed forward.
+      if (start > slots[previous]!.start) {
+        slots[previous]!.end = start;
+        previousEnd = start;
+      } else {
+        start = previousEnd;
+        end = Math.min(Math.max(refined[i].endSec, start + ALIGN_MIN_WORD_SEC), endSec);
+        if (end - start < ALIGN_MIN_WORD_SEC) continue;
+      }
+    }
+    slots[i] = { start, end };
+    previous = i;
+    previousEnd = end;
+  }
+
+  // 2) Fill the holes between the neighbours that were placed: equal slices of
+  //    the room left over, floored at a sliver and capped so a squeezed run
+  //    cannot manufacture an overlap the subtitle lint calls an error.
+  const interpolated = new Set<number>();
+  for (let i = 0; i < n; ) {
+    if (slots[i]) {
+      i++;
+      continue;
+    }
+    let j = i;
+    while (j < n && !slots[j]) j++;
+    const from = i > 0 ? slots[i - 1]!.end : startSec;
+    const to = j < n ? slots[j]!.start : endSec;
+    const holes = j - i;
+    const room = Math.max(0, to - from);
+    const width = Math.max(room / holes, Math.min(ALIGN_HOLE_MIN_SEC, (room + ALIGN_OVERLAP_SEC) / holes));
+    for (let k = 0; k < holes; k++) {
+      const start = from + k * width;
+      slots[i + k] = { start, end: start + width };
+      interpolated.add(i + k);
+    }
+    i = j;
+  }
+
   return refined.map((word, i) => {
-    const start = Math.min(Math.max(word.startSec, startSec), endSec);
-    const end = Math.min(Math.max(word.endSec, startSec), endSec);
-    if (end - start < ALIGN_MIN_WORD_SEC) return original[i] ?? word;
-    if (start === word.startSec && end === word.endSec) return word;
-    return { ...word, startSec: start, endSec: end };
+    const slot = slots[i]!;
+    const timingSource = interpolated.has(i) ? ("interpolated" as const) : word.timingSource;
+    if (slot.start === word.startSec && slot.end === word.endSec) return word;
+    return { ...word, startSec: slot.start, endSec: slot.end, timingSource };
   });
 }
 
@@ -220,6 +297,12 @@ export function groupAlignSpans(spans: readonly AlignSpan[]): AlignSpan[][] {
  * Accept a refined word list only if it is the same words in the same order and
  * no word jumped implausibly far. Pure — the guard that keeps a hallucinated or
  * mis-assigned decode from silently rewriting a clip's timeline.
+ *
+ * A word fitToSpan had to interpolate is exempt from the jump check: its time is
+ * not a decode, it is where the words that *were* decoded left room for it, and
+ * in a long cue that can sit seconds away from the estimate it replaced. Judging
+ * it as a decode would throw away the whole cue's real times — the exact loss
+ * fitToSpan interpolates to avoid. Text and order are still checked for it.
  */
 export function alignmentLooksSafe(
   original: readonly TranscriptWord[],
@@ -230,6 +313,7 @@ export function alignmentLooksSafe(
     const word = refined[i];
     if (word.text !== original[i].text) return false;
     if (!Number.isFinite(word.startSec) || !Number.isFinite(word.endSec) || word.endSec <= word.startSec) return false;
+    if (word.timingSource === "interpolated") continue;
     if (
       Math.abs(word.startSec - original[i].startSec) > ALIGN_OUTLIER_SEC ||
       Math.abs(word.endSec - original[i].endSec) > ALIGN_OUTLIER_SEC
@@ -349,8 +433,8 @@ export function createExportAligner(options: ExportAlignerOptions = {}): ExportA
           outcome.skipped.set(span.clipId, "no-match");
           continue;
         }
-        const fitted = clampToSpan(span.words, raw.words, span.startSec, span.endSec);
-        if (!alignmentLooksSafe(span.words, fitted)) {
+        const fitted = fitToSpan(span.words, raw.words, span.startSec, span.endSec);
+        if (!fitted || !alignmentLooksSafe(span.words, fitted)) {
           outcome.skipped.set(span.clipId, "rejected");
           continue;
         }
