@@ -8,3 +8,16 @@ export function exportProgressPercent(progress: ExportProgressEvent | null): num
   if (!Number.isFinite(completed)) return 0;
   return Math.min(99, Math.max(0, Math.round(completed / progress.total * 100)));
 }
+
+/**
+ * Progress of a preparation step that reports its own decoder fraction
+ * (currently only alignment). 0..1, or null when this event has none. The main
+ * bar keeps counting whole clips, so this is rendered as the stage's own
+ * percent instead of being folded into the clip count (which would make the bar
+ * jump backwards when cutting starts).
+ */
+export function preparationFraction(progress: ExportProgressEvent | null): number | null {
+  if (!progress || progress.stage !== "preparing" || progress.preparation !== "aligning") return null;
+  if (!Number.isFinite(progress.fraction)) return null;
+  return Math.max(0, Math.min(1, progress.fraction!));
+}

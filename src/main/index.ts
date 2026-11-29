@@ -14,6 +14,8 @@ import { createReadStream } from "fs";
 import { randomUUID } from "crypto";
 import { extractPeaks } from "@core/audio-peaks";
 import { createClipAligner } from "@core/align";
+import { createExportAligner } from "@core/align-export";
+import { chooseAlignPlan } from "@core/align-choice";
 import { resolveByteRange } from "@core/media-range";
 import { sanitizeBrand } from "@core/brand";
 import { probeMedia } from "@core/probe";
@@ -90,6 +92,7 @@ import type { ReferenceProfile } from "@core/reference";
 import { exportClips, sanitizeFilename } from "@core/export";
 import { ExportTaskRunner, optionalExportStep } from "@core/export-task";
 import { exportNeedsTranscript } from "../shared/export-transcript";
+import { paraformerSupportsText } from "../shared/speech-text";
 import { sliceWords } from "@core/subtitle";
 import { wordsInPieces } from "../shared/pieces";
 import { snapContextAround } from "@core/shots";
@@ -720,6 +723,8 @@ const modelsRoot = (): string => resolveModelsRoot(app.getPath("userData"));
 const transcriptCacheDir = (): string => join(app.getPath("userData"), "transcript-cache");
 const baseRenderCacheDir = (): string => join(app.getPath("userData"), "render-cache");
 const baseEvidenceCacheDir = (): string => join(app.getPath("userData"), "evidence-index");
+/** 词级对齐结果按「源片版本+窗口+词文本+模型」缓存:同一片再导/出版本不再等第二次解码 */
+const alignCacheDir = (): string => join(app.getPath("userData"), "align-cache");
 
 /** catalog id → engine factory + its model asset (for install checks). */
 const ASR_ENGINES = {
@@ -1172,12 +1177,41 @@ ipcMain.handle("hotclip:export-clips", async (event, filePath: unknown, clips: u
     ));
   }
   preparing("media");
-  // 精准切点:主转写不是 Paraformer 档时才有意义(它自己的 CIF 时间戳已是
-  // 最优);对齐器整批复用一个,模型首次使用才下载(用户显式开了才发生)
-  const alignWords =
-    opts.preciseAlign && needWords && opts.transcript && opts.transcript.engine !== "paraformer-local"
-      ? createClipAligner(modelsRoot(), abortSignal)
-      : undefined;
+  // 精准切点:把词级时间对到真音频上。选择见 core/align-choice.ts:
+  //  · Paraformer(逐片):zh/en 文本,它自带的 CIF 时间戳最准,保持历史行为;
+  //  · whisper.cpp(整批):其他文字(如土耳其语)Paraformer 的字符集门必然
+  //    null,用用户自配的二进制+模型,整批一个进程覆盖多片,结果落磁盘缓存;
+  //  · 两者都不可用:保留估词,并把 no-aligner 记进回执——不拿 Paraformer 去跑
+  //    它根本对不上的文本。
+  const preciseWanted = Boolean(opts.preciseAlign && needWords && opts.transcript);
+  const transcriptText = preciseWanted && opts.transcript
+    ? opts.transcript.segments.flatMap((s) => s.words.map((w) => w.text)).join("")
+    : "";
+  const canParaformer = paraformerSupportsText(transcriptText);
+  const alreadyParaformer = opts.transcript?.engine === "paraformer-local";
+  const whisperAligner = preciseWanted && !alreadyParaformer && !canParaformer
+    ? createExportAligner({
+        cacheDir: alignCacheDir(),
+        signal: abortSignal,
+        onProgress: (fraction) => {
+          abortSignal.throwIfAborted();
+          if (!event.sender.isDestroyed()) event.sender.send("hotclip:export-progress", {
+            current: 0, total: list.length, clipId: list[0].id, stage: "preparing", preparation: "aligning", fraction,
+          });
+        },
+      })
+    : null;
+  const alignPlan = chooseAlignPlan({
+    preciseWanted,
+    paraformerCompatible: canParaformer,
+    alreadyParaformer,
+    whisperConfigured: whisperAligner !== null,
+  });
+  const alignWordsBatch = alignPlan.kind === "batch" ? whisperAligner ?? undefined : undefined;
+  const alignWords = alignPlan.kind === "paraformer" ? createClipAligner(modelsRoot(), abortSignal) : undefined;
+  if (alignPlan.kind === "none") {
+    console.warn("precise align requested but no aligner covers this transcript; keeping estimated word times");
+  }
   const baseSpecs: import("@core/export").ExportClipSpec[] = list.map((c) => ({
       id: c.id,
       title: c.title,
@@ -1257,8 +1291,17 @@ ipcMain.handle("hotclip:export-clips", async (event, filePath: unknown, clips: u
       alsoLandscape: Boolean(opts.alsoLandscape),
       // 爆点闪现(v0.12):情绪峰画面 0.3-1s 前置,视觉钩子
       flashForward: Boolean(opts.flashForward),
-      // 精准切点(v0.12):Paraformer 二遍对齐修正词级时间戳
+      // 精准切点(v0.12):二遍对齐修正词级时间戳(整批 whisper.cpp 或逐片 Paraformer)
       alignWords,
+      alignWordsBatch,
+      // 没有可用对齐器时(非 zh/en 文本 + whisper.cpp 未配置)把原因记进回执,
+      // 别让「开了精准切点却没对齐」看起来像普通估词导出
+      alignSkipReason: alignPlan.kind === "none" ? alignPlan.reason : undefined,
+      // SRT 导入的稿子只有句级时间:把句区间交给批对齐,让它逐句开解码窗口
+      // (见 core/align-export.ts planAlignSpans)。逐片 Paraformer 那条老路不走。
+      alignCues: alignWordsBatch && opts.transcript
+        ? opts.transcript.segments.map((segment) => ({ startSec: segment.startSec, endSec: segment.endSec }))
+        : undefined,
       faceTrack: true,
       snapToShots: true,
       brand: sanitizeBrand(opts.brand),

@@ -7,7 +7,7 @@ import { useEffect, useRef, useState } from "react";
 import { LuScissors, LuCircleCheck, LuFolderOpen, LuArrowLeft, LuRotateCcw, LuFilm, LuCircleStop } from "react-icons/lu";
 import { useT } from "../i18n/store";
 import { getApi, isElectron } from "../api/provider";
-import { exportProgressPercent } from "../../../shared/export-progress";
+import { exportProgressPercent, preparationFraction } from "../../../shared/export-progress";
 import { exportNeedsTranscript } from "../../../shared/export-transcript";
 import type {
   HighlightCandidate,
@@ -90,6 +90,11 @@ export function ExportView({
 
   const currentClip = progress ? clips.find((c) => c.id === progress.clipId) : null;
   const pct = exportProgressPercent(progress);
+  // Alignment is the one preparation step that reports its own decoder fraction;
+  // show it as the stage's percent while the bar stays indeterminate, so the
+  // number never has to jump backwards when clip cutting starts at 0%.
+  const alignFraction = preparationFraction(progress);
+  const shownPct = alignFraction !== null ? Math.round(alignFraction * 100) : pct;
   const stageLabel = cancelling ? t("cancelling")
     : progress?.stage === "preparing" ? t(`preparing_${progress.preparation ?? "media"}`)
     : progress?.stage === "finalizing" ? t("finalizing")
@@ -106,13 +111,17 @@ export function ExportView({
             <div className="flex items-center gap-2 text-[14px] font-semibold">
               <LuScissors className="h-4 w-4 animate-pulse text-ember" />
               <span className="min-w-0" role="status">{stageLabel}</span>
-              <span className="ml-auto shrink-0 text-[13px] font-bold text-mut">{pct}%</span>
+              <span className="ml-auto shrink-0 text-[13px] font-bold text-mut">{shownPct}%</span>
             </div>
-            <div className="mt-4 h-2 overflow-hidden rounded-full bg-panel-2" role="progressbar" aria-label={t("title")} aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100}>
-              <div
-                className="flame-gradient h-full rounded-full transition-[width] duration-300"
-                style={{ width: `${Math.max(2, pct)}%` }}
-              />
+            <div className="mt-4 h-2 overflow-hidden rounded-full bg-panel-2" role="progressbar" aria-label={t("title")} aria-valuenow={shownPct} aria-valuemin={0} aria-valuemax={100}>
+              {alignFraction !== null ? (
+                <div className="h-full w-1/3 animate-pulse rounded-full bg-ember/70" />
+              ) : (
+                <div
+                  className="flame-gradient h-full rounded-full transition-[width] duration-300"
+                  style={{ width: `${Math.max(2, pct)}%` }}
+                />
+              )}
             </div>
             <div className="mt-4 flex justify-end">
               <button

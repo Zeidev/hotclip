@@ -947,8 +947,11 @@ export interface ExportProgressEvent {
   total: number;
   clipId: number;
   stage: "preparing" | "cutting" | "finalizing" | "done";
-  preparation?: "translation" | "publish" | "variants" | "media";
-  /** 当前切片的编码进度 0-1(ffmpeg 实时回报);切片间事件缺省。 */
+  preparation?: "translation" | "publish" | "variants" | "media" | "aligning";
+  /**
+   * 当前阶段的进度 0-1:cutting 为 ffmpeg 实时编码进度(切片间事件缺省);
+   * preparing 且 preparation=aligning 时为二遍对齐解码器进度。
+   */
   fraction?: number;
 }
 
