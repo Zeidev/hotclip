@@ -101,6 +101,7 @@ import { mapSensitiveRanges } from "./sensitive-words";
 import { planRepair, applyRepair } from "./repair";
 import { applyBrandToLayout } from "./brand";
 import type { AlignmentQualityReport, SubtitleQualityReport, TranscriptWord, BrandStyle } from "../shared/api-types";
+import type { BatchAlignOutcome, ExportAlignTarget } from "./align-export";
 import type { WatermarkSpec } from "./cut";
 import { transformScore, type TransformInputs, type TransformScore } from "../shared/transform-score";
 import { buildLedgerCsv, type LedgerRow } from "./ledger";
@@ -351,10 +352,14 @@ export interface ClipRenderOutcome {
     endDeltaSec: number;
     protectedGaps: number;
   };
-  /** True 表示词表经 Paraformer 二遍对齐修正过(精准切点)。 */
+  /** True 表示词表经二遍对齐修正过(Paraformer 或 whisper.cpp,精准切点)。 */
   preciseAligned: boolean;
   /** Detailed final-candidate alignment receipt; absent on legacy exports, null when alignment did not run or failed open. */
   alignment?: AlignmentQualityReport | null;
+  /** 词表时间由哪个对齐器修正(见 core/align-export.ts);没对齐为 null。 */
+  alignEngine?: string | null;
+  /** 对齐跑了但这一片退回估词的原因(too-short/budget/no-match/rejected/failed/no-aligner)。 */
+  alignSkipped?: string;
   /** Deterministic subtitle lint; issue ranges use the final clip timeline before cold-open duplication. */
   subtitleQuality?: SubtitleQualityReport | null;
   /** 实际打进成片的音效数(0 = 没开/无处可打/混音失败回退)。 */
@@ -392,6 +397,12 @@ async function bgmBeatGrid(path: string, untilSec: number, signal?: AbortSignal)
       : entry.onsets;
   return grid.length > 0 ? grid : undefined;
 }
+
+/** One clip's alignment request for the batch pre-pass (same fields as the spec). */
+export type ExportBatchAlignTarget = ExportAlignTarget;
+
+/** What the batch aligner managed to do; structurally satisfied by core/align-export.ts. */
+export type ExportBatchAlignOutcome = BatchAlignOutcome;
 
 export interface ExportRenderOptions {
   /**
@@ -462,6 +473,26 @@ export interface ExportRenderOptions {
     filePath: string,
     clip: { startSec: number; endSec: number; pieces?: ClipPiece[]; words: TranscriptWord[] }
   ) => Promise<{ words: TranscriptWord[]; report: AlignmentQualityReport } | null>;
+  /**
+   * 整批一次对齐(见 core/align-export.ts):把整批切片交给一个对齐器,
+   * 一个进程覆盖多片。对齐成本是分钟级的(模型固定启动 + 音频时长),逐片
+   * 跑会把这笔开销乘以片数——预扫描阶段一次跑完、结果按切片 id 落表。
+   * 缺省 undefined 时退回 alignWords(逐片);两者可同时给:批优先。
+   */
+  alignWordsBatch?: (filePath: string, targets: ExportBatchAlignTarget[]) => Promise<ExportBatchAlignOutcome>;
+  /**
+   * Why precise alignment was requested but no aligner could run (see
+   * core/align-choice.ts). Recorded per clip as `alignSkipped`, so a
+   * non-Paraformer transcript without whisper.cpp shows up in clips.json
+   * instead of looking like an ordinary estimated export.
+   */
+  alignSkipReason?: "no-aligner";
+  /**
+   * 转写稿的句级区间(SRT 导入的稿子只有句级时间)。批对齐拿它把每片拆成逐句的
+   * 解码窗口——否则整片当一个窗口时,相邻句子的停顿在拼接音里根本不存在,
+   * 解码器会把停顿算给前一句,跳剪就失去了唯一能下刀的真实静音。缺省不拆。
+   */
+  alignCues?: ReadonlyArray<{ startSec: number; endSec: number }>;
   /** Auto-detect & crop static screen-recording chrome (status bars, app UI). */
   trimUi?: boolean;
   /** Face-tracking vertical reframe (needs modelsRoot); falls back to center. */
@@ -715,6 +746,38 @@ export async function exportClips(
       if (uiCrop && uiCrop.topFrac === 0 && uiCrop.bottomFrac === 0) uiCrop = undefined;
     }
 
+    // 精准切点(二遍对齐)预扫描:整批词表一次对齐完。必须跑在切片循环之前
+    // ——镜头吸附/跳剪/字幕/冷开场全部消费词表时间,边切边对齐等于前面的
+    // 阶段都在用估词。整批一次也让便宜的进程启动只付一次(见 align-export.ts)。
+    // 失败静默:原词表照用,导出绝不因对齐失败而失败。
+    let batchAlignment: ExportBatchAlignOutcome | null = null;
+    if (options.alignWordsBatch) {
+      const seen = new Set<number>();
+      const targets: ExportBatchAlignTarget[] = [];
+      for (const clip of clips) {
+        // 变体只换包装:同一时间轴、同一词表,原件那条的对齐结果就够——
+        // 一片三版不该让解码跑四遍(见下面按 variantOf 取结果的地方)。
+        if (clip.variantOf != null || seen.has(clip.id) || !clip.words || clip.words.length === 0) continue;
+        seen.add(clip.id);
+        targets.push({
+          id: clip.id,
+          startSec: clip.startSec,
+          endSec: clip.endSec,
+          pieces: clip.pieces,
+          words: clip.words,
+          cues: options.alignCues?.filter((cue) => cue.endSec > clip.startSec && cue.startSec < clip.endSec),
+        });
+      }
+      if (targets.length > 0) {
+        onProgress?.({ current: 0, total: totalUnits, clipId: targets[0].id, stage: "preparing", preparation: "aligning" });
+        batchAlignment = await options.alignWordsBatch(inputPath, targets).catch((error) => {
+          if (signal?.aborted) throw error;
+          console.error("precise align batch failed, keeping estimated word times:", error);
+          return null;
+        });
+      }
+    }
+
     signal?.throwIfAborted();
     const results: ExportedClip[] = [];
     // 单条失败只丢这一条:其他成片照出、clips.json 照写,失败原因记进台账。
@@ -755,7 +818,22 @@ export async function exportClips(
       // 下游所有阶段都消费 clip.words 的时间。失败/低匹配率回退原词表。
       let preciseAligned = false;
       let alignment: AlignmentQualityReport | null = null;
-      if (options.alignWords && clip.words && clip.words.length > 0) {
+      let alignEngine: string | null = null;
+      let alignSkipped: string | undefined;
+      // 变体(id 与原件不同)复用原件的对齐结果:时间轴与词表逐字相同。
+      const alignId = clip.variantOf ?? clip.id;
+      const batched = batchAlignment?.words.get(alignId) ?? null;
+      if (batched && batched.words.length > 0) {
+        // 批对齐已经跑过(预扫描),这里只取结果——但取结果的位置仍然必须在
+        // 所有消费词表的阶段之前,所以放在这里而不是循环外面。
+        clip = { ...clip, words: batched.words };
+        preciseAligned = true;
+        alignment = batched.report;
+        alignEngine = batchAlignment?.engine ?? null;
+      } else if (batchAlignment) {
+        // 批对齐跑过、这一片没对上:估词保留,原因进回执好排查
+        alignSkipped = batchAlignment.skipped.get(alignId) ?? "no-match";
+      } else if (options.alignWords && clip.words && clip.words.length > 0) {
         const refined = await options
           .alignWords(inputPath, { startSec: clip.startSec, endSec: clip.endSec, pieces: clip.pieces, words: clip.words })
           .catch((e) => {
@@ -767,7 +845,14 @@ export async function exportClips(
           clip = { ...clip, words: refined.words };
           preciseAligned = true;
           alignment = refined.report;
+          alignEngine = "paraformer";
+        } else {
+          alignSkipped = "no-match";
         }
+      } else if (options.alignSkipReason) {
+        // No aligner could run for this transcript (see core/align-choice.ts):
+        // keep the estimates, but say why in the receipt.
+        alignSkipped = options.alignSkipReason;
       }
 
       // Speech-aware safety layer: the tiny local VAD corroborates ASR before
@@ -1907,6 +1992,8 @@ export async function exportClips(
         speechActivity,
         preciseAligned,
         alignment,
+        alignEngine,
+        alignSkipped,
         subtitleQuality,
         sfxCues: sfxApplied.length,
         bgmMixed,
@@ -2130,7 +2217,7 @@ export async function exportClips(
         flashForward: Boolean(options.flashForward),
         compilation: compilationFile,
         snapToShots: Boolean(options.snapToShots),
-        preciseAlign: Boolean(options.alignWords),
+        preciseAlign: Boolean(options.alignWords || options.alignWordsBatch),
         // 双语字幕回执:目标语言;实际每条烧了几行见 clips[].render.translatedLines
         translateLang: options.translateLang ?? null,
         subtitleFile: Boolean(options.subtitleFile),

@@ -51,7 +51,9 @@ export type WhisperCppAligner = (
 
 export function createWhisperCppAligner(
   signal?: AbortSignal,
-  config: WhisperCppConfig | null = resolveWhisperCpp()
+  config: WhisperCppConfig | null = resolveWhisperCpp(),
+  /** Decoder progress of the current call's single whisper run (0..1). */
+  onFraction?: (fraction: number) => void
 ): WhisperCppAligner | null {
   if (!config) return null;
 
@@ -115,7 +117,7 @@ export function createWhisperCppAligner(
       // Prompt = the known text. It only steers the decoder; the emitted words
       // are never used, only their timings.
       const prompt = usable.map((target) => joinWords(target.words)).join(" ").slice(0, 800);
-      const payload = await runWhisperCpp(config, wav, join(temp, "out"), { prompt, signal, maxContext: 0 });
+      const payload = await runWhisperCpp(config, wav, join(temp, "out"), { prompt, signal, maxContext: 0, onFraction });
       const { words: refs } = whisperCppWords(payload, concatSec);
       if (refs.length === 0) return result;
 
