@@ -614,11 +614,11 @@ const browserMock: HotClipApi = {
   },
   // 浏览器预览没有本机二进制/模型可选:返回「未接线」状态,界面照样能渲染
   async whisperCppGet() {
-    return { binary: null, model: null, fromEnv: false, stored: { binary: null, model: null } };
+    return { binary: null, model: null, alignModel: null, fromEnv: false, stored: { binary: null, model: null, alignModel: null } };
   },
-  async whisperCppSet(binary, model) {
+  async whisperCppSet(binary, model, alignModel) {
     await sleep(200);
-    return { binary, model, fromEnv: false, stored: { binary, model } };
+    return { binary, model, alignModel, fromEnv: false, stored: { binary, model, alignModel } };
   },
   async selectWhisperCppFile() {
     return null;

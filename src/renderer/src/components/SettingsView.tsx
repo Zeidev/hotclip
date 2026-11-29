@@ -744,11 +744,11 @@ function WhisperCppSection(): React.JSX.Element {
     void load();
   }, [load]);
 
-  const save = async (binary: string | null, model: string | null): Promise<void> => {
+  const save = async (binary: string | null, model: string | null, alignModel: string | null): Promise<void> => {
     setError(null);
     setBusy(true);
     try {
-      setStatus(await getApi().whisperCppSet(binary, model));
+      setStatus(await getApi().whisperCppSet(binary, model, alignModel));
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -756,13 +756,14 @@ function WhisperCppSection(): React.JSX.Element {
     }
   };
 
-  /** Pick one half; the other keeps whatever is already stored. */
-  const pick = async (kind: "binary" | "model"): Promise<void> => {
+  /** Pick one path; the others keep whatever is already stored. */
+  const pick = async (kind: "binary" | "model" | "alignModel"): Promise<void> => {
     const chosen = await getApi().selectWhisperCppFile(kind).catch(() => null);
     if (!chosen) return;
     await save(
       kind === "binary" ? chosen : status?.stored.binary ?? null,
-      kind === "model" ? chosen : status?.stored.model ?? null
+      kind === "model" ? chosen : status?.stored.model ?? null,
+      kind === "alignModel" ? chosen : status?.stored.alignModel ?? null
     );
   };
 
@@ -776,16 +777,21 @@ function WhisperCppSection(): React.JSX.Element {
       </h3>
       <p className="mt-1 text-[11.5px] leading-relaxed text-mut">{t("whisperCppDesc")}</p>
       <div className="mt-3 rounded-xl bg-panel-2 px-3.5 py-3">
-        {(["binary", "model"] as const).map((kind) => {
-          const value = kind === "binary" ? status?.stored.binary : status?.stored.model;
+        {(["binary", "model", "alignModel"] as const).map((kind) => {
+          const stored =
+            kind === "binary" ? status?.stored.binary : kind === "model" ? status?.stored.model : status?.stored.alignModel;
+          // 对齐模型没选过时,后端自动挑转写模型同目录的 turbo;这里显示生效的那个并注明
+          const auto = kind === "alignModel" && !stored && status?.alignModel;
+          const value = auto ? status?.alignModel : stored;
+          const label =
+            kind === "binary" ? "whisperCppBinary" : kind === "model" ? "whisperCppModel" : "whisperCppAlignModel";
           return (
             <div key={kind} className="flex flex-wrap items-center gap-2 py-1">
-              <span className="w-28 shrink-0 text-[11.5px] font-semibold text-mut">
-                {t(kind === "binary" ? "whisperCppBinary" : "whisperCppModel")}
-              </span>
+              <span className="w-28 shrink-0 text-[11.5px] font-semibold text-mut">{t(label)}</span>
               <span className={`min-w-0 flex-1 truncate font-mono text-[11px] ${value ? "text-fg" : "text-mut/60"}`}>
                 {value ?? t("whisperCppNotSet")}
               </span>
+              {auto && <span className="shrink-0 text-[11px] text-mut">{t("whisperCppAlignAuto")}</span>}
               {isElectron() && (
                 <button
                   type="button"
@@ -800,6 +806,7 @@ function WhisperCppSection(): React.JSX.Element {
             </div>
           );
         })}
+        <p className="mt-1 text-[11px] leading-relaxed text-mut">{t("whisperCppAlignHint")}</p>
         <div className="mt-2 flex flex-wrap items-center gap-2 border-t border-line pt-2.5">
           <span className={`inline-flex items-center gap-1.5 text-[11.5px] ${ready ? "text-emerald-400" : "text-amber-300/90"}`}>
             {ready ? <LuCircleCheck className="h-3.5 w-3.5" /> : <LuTriangleAlert className="h-3.5 w-3.5" />}
@@ -807,11 +814,11 @@ function WhisperCppSection(): React.JSX.Element {
           </span>
           {status?.fromEnv && <span className="text-[11px] text-mut">{t("whisperCppEnvNote")}</span>}
           {busy && <LuLoaderCircle className="h-3.5 w-3.5 animate-spin text-mut" />}
-          {(status?.stored.binary || status?.stored.model) && (
+          {(status?.stored.binary || status?.stored.model || status?.stored.alignModel) && (
             <button
               type="button"
               disabled={busy}
-              onClick={() => void save(null, null)}
+              onClick={() => void save(null, null, null)}
               className="ml-auto shrink-0 text-[12px] text-mut underline-offset-2 transition-colors hover:text-fg hover:underline disabled:opacity-40"
             >
               {t("whisperCppClear")}

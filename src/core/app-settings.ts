@@ -15,6 +15,11 @@ export interface AppSettings {
   whisperCppBin?: string;
   /** whisper.cpp GPU 档的 ggml 模型文件。 */
   whisperCppModel?: string;
+  /**
+   * 强制对齐专用的 ggml 模型(可选)。对齐只取 token 时间、不要文本,所以可以
+   * 用更快的 turbo;没设时自动找转写模型同目录下的 turbo。
+   */
+  whisperCppAlignModel?: string;
 }
 
 export function settingsPath(userDataDir: string): string {
@@ -35,9 +40,11 @@ export function readAppSettings(userDataDir: string): AppSettings {
     const modelsDir = clean(raw.modelsDir);
     const whisperCppBin = clean(raw.whisperCppBin);
     const whisperCppModel = clean(raw.whisperCppModel);
+    const whisperCppAlignModel = clean(raw.whisperCppAlignModel);
     if (modelsDir) settings.modelsDir = modelsDir;
     if (whisperCppBin) settings.whisperCppBin = whisperCppBin;
     if (whisperCppModel) settings.whisperCppModel = whisperCppModel;
+    if (whisperCppAlignModel) settings.whisperCppAlignModel = whisperCppAlignModel;
     return settings;
   } catch {
     return {};

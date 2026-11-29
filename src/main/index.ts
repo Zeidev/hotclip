@@ -25,7 +25,7 @@ import { SenseVoiceEngine } from "@core/transcribe/sensevoice";
 import { ParaformerEngine } from "@core/transcribe/paraformer";
 import { FireRedEngine } from "@core/transcribe/firered";
 import { WhisperEngine } from "@core/transcribe/whisper";
-import { WhisperCppEngine, resolveWhisperCpp } from "@core/transcribe/whisper-cpp";
+import { WhisperCppEngine, resolveWhisperCpp, resolveWhisperCppAlign } from "@core/transcribe/whisper-cpp";
 import { ElevenLabsEngine } from "@core/transcribe/elevenlabs";
 import { readTranscriptCache, writeTranscriptCache } from "@core/transcribe/cache";
 import { importSubtitleText } from "@core/subtitle-import";
@@ -520,26 +520,32 @@ function whisperCppStatus(): WhisperCppStatus {
   return {
     binary: effective?.binary ?? null,
     model: effective?.model ?? null,
+    alignModel: resolveWhisperCppAlign(process.env, saved)?.model ?? null,
     fromEnv: Boolean(process.env.HOTCLIP_WHISPER_CPP_BIN?.trim() && process.env.HOTCLIP_WHISPER_CPP_MODEL?.trim()),
-    stored: { binary: saved.whisperCppBin ?? null, model: saved.whisperCppModel ?? null },
+    stored: {
+      binary: saved.whisperCppBin ?? null,
+      model: saved.whisperCppModel ?? null,
+      alignModel: saved.whisperCppAlignModel ?? null,
+    },
   };
 }
 
 ipcMain.handle("hotclip:whisper-cpp-get", () => whisperCppStatus());
 
-ipcMain.handle("hotclip:whisper-cpp-set", (_event, binary: unknown, model: unknown) => {
+ipcMain.handle("hotclip:whisper-cpp-set", (_event, binary: unknown, model: unknown, alignModel: unknown) => {
   const userData = app.getPath("userData");
   const next = readAppSettings(userData);
   const bin = typeof binary === "string" && binary.trim() ? binary.trim() : undefined;
   const mdl = typeof model === "string" && model.trim() ? model.trim() : undefined;
-  writeAppSettings(userData, { ...next, whisperCppBin: bin, whisperCppModel: mdl });
+  const align = typeof alignModel === "string" && alignModel.trim() ? alignModel.trim() : undefined;
+  writeAppSettings(userData, { ...next, whisperCppBin: bin, whisperCppModel: mdl, whisperCppAlignModel: align });
   return whisperCppStatus();
 });
 
 ipcMain.handle("hotclip:select-whisper-cpp-file", async (_event, kind: unknown) => {
   const result = await dialog.showOpenDialog({
     properties: ["openFile"],
-    filters: kind === "model"
+    filters: kind === "model" || kind === "alignModel"
       ? [{ name: "ggml model", extensions: ["bin", "ggml", "gguf"] }, { name: "All files", extensions: ["*"] }]
       : [{ name: "whisper.cpp CLI", extensions: process.platform === "win32" ? ["exe"] : ["*"] }, { name: "All files", extensions: ["*"] }],
   });
@@ -1193,6 +1199,9 @@ ipcMain.handle("hotclip:export-clips", async (event, filePath: unknown, clips: u
     ? createExportAligner({
         cacheDir: alignCacheDir(),
         signal: abortSignal,
+        // The transcript already says what language it is: handing that to the
+        // decoder beats `-l auto` guessing it from cut-up cue audio.
+        language: opts.transcript?.language,
         onProgress: (fraction) => {
           abortSignal.throwIfAborted();
           if (!event.sender.isDestroyed()) event.sender.send("hotclip:export-progress", {

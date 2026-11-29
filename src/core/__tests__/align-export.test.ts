@@ -1,11 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
-  ALIGN_CHUNK_MAX_TARGETS,
   ALIGN_OUTLIER_SEC,
-  ALIGN_PROMPT_CHARS,
   alignmentLooksSafe,
   fitToSpan,
-  groupAlignSpans,
   planAlignSpans,
   type AlignSkipReason,
   type ExportAlignTarget,
@@ -192,33 +189,6 @@ describe("fitToSpan", () => {
   it("leaves words already inside their window untouched", () => {
     const refined = [word("merhaba", 10, 10.5), word("dünya", 10.5, 11)];
     expect(fitToSpan(original, refined, 10, 11)).toEqual(refined);
-  });
-});
-
-describe("groupAlignSpans", () => {
-  const span = (key: number, chars: number, sec: number) => ({
-    clipId: key,
-    key,
-    startSec: 0,
-    endSec: sec,
-    // One word whose text length sets the prompt budget it consumes.
-    words: [word("x".repeat(chars), 0, sec)],
-  });
-
-  it("breaks a chunk when the text would outrun whisper's prompt budget", () => {
-    const half = Math.floor(ALIGN_PROMPT_CHARS / 2);
-    const chunks = groupAlignSpans([span(0, half, 10), span(1, half, 10), span(2, half, 10)]);
-    expect(chunks.map((c) => c.map((s) => s.key))).toEqual([[0], [1], [2]]);
-  });
-
-  it("keeps a single oversized span in a chunk of its own", () => {
-    const chunks = groupAlignSpans([span(0, ALIGN_PROMPT_CHARS * 2, 10)]);
-    expect(chunks).toHaveLength(1);
-  });
-
-  it("caps how many spans ride one whisper process", () => {
-    const many = Array.from({ length: ALIGN_CHUNK_MAX_TARGETS + 2 }, (_, i) => span(i, 4, 1));
-    expect(groupAlignSpans(many)).toHaveLength(2);
   });
 });
 

@@ -16,15 +16,15 @@
  *    the decoder's audio at all, and a clip-wide window lets the sentence before
  *    the pause stretch over it (see planAlignSpans). Span = cue ∩ piece ∩ clip,
  *    and fitToSpan holds each cue's words inside it;
- *  - whisper.cpp pays a large fixed startup per process (about 25 s on a Pascal
- *    CUDA build), so spans are batched into one process per prompt-sized chunk
- *    instead of one process per clip or per cue;
+ *  - whisper.cpp pays a large fixed startup per process (measured ~31 s on this
+ *    Pascal CUDA build), so the whole batch is one decoder process — never one
+ *    per clip, and never one per cue (see createExportAligner);
  *  - results are cached on disk (align-cache.ts): the same clip gets exported
  *    again and again (variants, re-renders, another cut of the same project) and
  *    alignment is the only export step that costs minutes rather than seconds.
  *
  * Fail-open everywhere. whisper.cpp unconfigured, no LCS match, an implausible
- * time shift, a chunk that threw, or an aborted run all leave the original
+ * time shift, a decode that threw, or an aborted run all leave the original
  * words in place. Alignment must never fail an export.
  */
 import { stat } from "fs/promises";
@@ -32,18 +32,11 @@ import { basename } from "path";
 import { alignmentCacheKey, readAlignmentCache, writeAlignmentCache } from "./align-cache";
 import { createWhisperCppAligner, type AlignTarget } from "./align-whisper-cpp";
 import type { ClipAlignmentResult } from "./align";
-import { joinWords } from "./transcribe/segment";
-import { resolveWhisperCpp, type WhisperCppConfig } from "./transcribe/whisper-cpp";
+import { ALIGN_DECODE_TAG, resolveWhisperCppAlign, type WhisperCppConfig } from "./transcribe/whisper-cpp";
 import type { ClipPiece } from "../shared/pieces";
 import { summarizeTimingQuality } from "../shared/transcript-quality";
 import type { TranscriptWord } from "../shared/api-types";
 
-/** Same budget whisper-cli itself slices `--prompt` to (see transcribe/whisper-cpp.ts). */
-export const ALIGN_PROMPT_CHARS = 800;
-/** One whisper run never decodes more than this much concatenated cue audio. */
-export const ALIGN_CHUNK_MAX_SEC = 150;
-/** …nor more than this many spans (keep the token→span assignment cheap). */
-export const ALIGN_CHUNK_MAX_TARGETS = 20;
 /** Total source audio one export may spend on alignment. */
 export const ALIGN_MAX_AUDIO_SEC = 900;
 /** A word may not move further than this from its estimated time, or the run is discarded. */
@@ -262,36 +255,6 @@ export function fitToSpan(
   });
 }
 
-/**
- * Batch spans into one whisper.cpp process each: the decoder's prompt is the
- * known text and is sliced to ALIGN_PROMPT_CHARS, so a chunk's text must fit
- * inside that budget or its tail cues would decode unhinted. Pure.
- */
-export function groupAlignSpans(spans: readonly AlignSpan[]): AlignSpan[][] {
-  const chunks: AlignSpan[][] = [];
-  let current: AlignSpan[] = [];
-  let chars = 0;
-  let sec = 0;
-  for (const span of spans) {
-    const text = joinWords(span.words).length + 1;
-    const spanSec = span.endSec - span.startSec;
-    const full =
-      current.length >= ALIGN_CHUNK_MAX_TARGETS ||
-      chars + text > ALIGN_PROMPT_CHARS ||
-      sec + spanSec > ALIGN_CHUNK_MAX_SEC;
-    if (current.length > 0 && full) {
-      chunks.push(current);
-      current = [];
-      chars = 0;
-      sec = 0;
-    }
-    current.push(span);
-    chars += text;
-    sec += spanSec;
-  }
-  if (current.length > 0) chunks.push(current);
-  return chunks;
-}
 
 /**
  * Accept a refined word list only if it is the same words in the same order and
@@ -330,14 +293,21 @@ export interface ExportAlignerOptions {
   signal?: AbortSignal;
   /** Overall fraction of the alignment work (0..1), for the export progress bar. */
   onProgress?: (fraction: number) => void;
-  /** Defaults to the configured whisper.cpp; pass null to force the caller's fallback. */
+  /** Defaults to the align model of the configured whisper.cpp; null forces the caller's fallback. */
   config?: WhisperCppConfig | null;
+  /** The transcript's own language, so the decode does not have to guess it. */
+  language?: string;
 }
 
-/** Binary + model + model file identity: a swapped model must not replay timings. */
-async function modelIdentity(config: WhisperCppConfig): Promise<string> {
+/**
+ * Binary + model + model file identity, plus the decode it ran with: a swapped
+ * model, a different flag set or a different language moves token times, and a
+ * cache entry from another decode must not be replayed as if it were this one.
+ */
+async function modelIdentity(config: WhisperCppConfig, language?: string): Promise<string> {
   const model = await stat(config.model).catch(() => null);
-  return `${basename(config.binary)}|${basename(config.model)}|${model?.size ?? 0}|${Math.round(model?.mtimeMs ?? 0)}|${config.noGpu ? "cpu" : "gpu"}`;
+  const decode = language && language !== "auto" ? language : "auto";
+  return `${basename(config.binary)}|${basename(config.model)}|${model?.size ?? 0}|${Math.round(model?.mtimeMs ?? 0)}|${config.noGpu ? "cpu" : "gpu"}|${ALIGN_DECODE_TAG}|${decode}`;
 }
 
 /**
@@ -345,16 +315,19 @@ async function modelIdentity(config: WhisperCppConfig): Promise<string> {
  * (the caller then falls back to the Paraformer aligner or to no alignment).
  */
 export function createExportAligner(options: ExportAlignerOptions = {}): ExportAlignBatch | null {
-  const config = options.config === undefined ? resolveWhisperCpp() : options.config;
+  const config = options.config === undefined ? resolveWhisperCppAlign() : options.config;
   if (!config) return null;
 
-  // The aligner's own progress is per whisper run; the batch spreads it over
-  // the chunks it queued, so the export bar moves once instead of resetting.
-  let chunkIndex = 0;
-  let chunkCount = 1;
+  // One decoder process for the whole batch. Each process pays whisper.cpp's
+  // GPU init and model load (measured ~31 s here), so a span-per-chunk split
+  // spends most of the alignment waiting: 96 cues / 984 words over 12 clips
+  // took 453 s as ten chunks against 201 s as one run, with more clips aligned
+  // (12/12 against 2/12) because the larger audio also steadies language
+  // detection. ALIGN_MAX_AUDIO_SEC bounds the run; if that run fails, every
+  // clip keeps its estimated times and the receipt says so.
   const align = createWhisperCppAligner(options.signal, config, (fraction) => {
-    options.onProgress?.((chunkIndex + fraction) / chunkCount);
-  });
+    options.onProgress?.(fraction);
+  }, options.language);
   if (!align) return null;
 
   return async (filePath, targets) => {
@@ -364,7 +337,7 @@ export function createExportAligner(options: ExportAlignerOptions = {}): ExportA
     if (spans.length === 0) return outcome;
 
     const file = await stat(filePath).catch(() => null);
-    const identity = file ? await modelIdentity(config) : null;
+    const identity = file ? await modelIdentity(config, options.language) : null;
     const cacheDir = file && identity ? options.cacheDir : undefined;
 
     // 1) Replay whatever is already on disk; only the misses cost a decoder run.
@@ -404,45 +377,46 @@ export function createExportAligner(options: ExportAlignerOptions = {}): ExportA
       spending.push(span);
     }
 
-    const chunks = groupAlignSpans(spending);
-    chunkCount = Math.max(1, chunks.length);
-    for (let i = 0; i < chunks.length; i++) {
+    const alignTargets: AlignTarget[] = spending.map((span) => ({
+      id: span.key,
+      startSec: span.startSec,
+      endSec: span.endSec,
+      words: span.words,
+    }));
+    if (alignTargets.length > 0) {
       options.signal?.throwIfAborted();
-      chunkIndex = i;
-      const chunk = chunks[i];
-      const alignTargets: AlignTarget[] = chunk.map((span) => ({
-        id: span.key,
-        startSec: span.startSec,
-        endSec: span.endSec,
-        words: span.words,
-      }));
       let decoded: Map<number, ClipAlignmentResult | null>;
+      let failed = false;
       try {
         decoded = await align(filePath, alignTargets);
       } catch (error) {
         if (options.signal?.aborted) throw error;
-        console.error("precise align chunk failed, keeping estimated word times:", error);
-        for (const span of chunk) outcome.skipped.set(span.clipId, "failed");
-        options.onProgress?.((i + 1) / chunkCount);
-        continue;
+        console.error("precise align run failed, keeping estimated word times:", error);
+        for (const span of spending) outcome.skipped.set(span.clipId, "failed");
+        decoded = new Map();
+        failed = true;
       }
-      outcome.runs++;
-      for (const span of chunk) {
-        const raw = decoded.get(span.key) ?? null;
-        if (!raw || raw.words.length === 0) {
-          outcome.skipped.set(span.clipId, "no-match");
-          continue;
+      if (!failed) {
+        outcome.runs++;
+        for (const span of spending) {
+          const raw = decoded.get(span.key) ?? null;
+          if (!raw || raw.words.length === 0) {
+            outcome.skipped.set(span.clipId, "no-match");
+            continue;
+          }
+          const fitted = fitToSpan(span.words, raw.words, span.startSec, span.endSec);
+          if (!fitted || !alignmentLooksSafe(span.words, fitted)) {
+            outcome.skipped.set(span.clipId, "rejected");
+            continue;
+          }
+          const kept: ClipAlignmentResult = { words: fitted, report: raw.report };
+          refinedByKey.set(span.key, kept);
+          if (cacheDir && span.cacheKey) await writeAlignmentCache(cacheDir, span.cacheKey, kept);
         }
-        const fitted = fitToSpan(span.words, raw.words, span.startSec, span.endSec);
-        if (!fitted || !alignmentLooksSafe(span.words, fitted)) {
-          outcome.skipped.set(span.clipId, "rejected");
-          continue;
-        }
-        const kept: ClipAlignmentResult = { words: fitted, report: raw.report };
-        refinedByKey.set(span.key, kept);
-        if (cacheDir && span.cacheKey) await writeAlignmentCache(cacheDir, span.cacheKey, kept);
       }
-      options.onProgress?.((i + 1) / chunkCount);
+      // A failed run leaves its "failed" marks alone: the receipt must not
+      // report a crashed decode as "the decoder found no matching words".
+      options.onProgress?.(1);
     }
 
     // 3) Fold the spans back into whole clips, word by word, so a piece that

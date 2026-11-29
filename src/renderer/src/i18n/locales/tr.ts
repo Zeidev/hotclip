@@ -67,6 +67,10 @@ export const tr = {
     whisperCppDesc: "Kendi whisper.cpp derlemenizi ve ggml modelinizi bağlayarak 90+ dili GPU'da dökümleyin. HotClip bunları paketlemez veya indirmez: whisper-cli çalıştırılabilir dosyasını ve model dosyasını burada seçin (pnpm whisper:cpp-setup ikisini de getirebilir). Yollar yerel saklanır; ayarlanmışsa HOTCLIP_WHISPER_CPP_BIN / _MODEL yine önceliklidir.",
     whisperCppBinary: "Çalıştırılabilir dosya",
     whisperCppModel: "ggml modeli",
+    whisperCppAlignModel: "Hizalama modeli",
+    whisperCppAlignAuto: "(otomatik)",
+    whisperCppAlignHint:
+      "Altyazı hizalaması yalnızca zaman damgalarını alır, metni kullanmaz — bu yüzden daha hızlı bir turbo model yeter. Boş bırakılırsa transkripsiyon modelinin klasöründeki turbo otomatik seçilir; HOTCLIP_WHISPER_CPP_ALIGN_MODEL de geçerlidir.",
     whisperCppNotSet: "ayarlanmadı",
     whisperCppPick: "Seç",
     whisperCppReady: "Yapılandırıldı",

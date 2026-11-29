@@ -67,6 +67,10 @@ export const en = {
     whisperCppDesc: "Wire your own whisper.cpp build and ggml model to transcribe 90+ languages on the GPU. HotClip does not bundle or download them: pick the whisper-cli executable and the model file here (pnpm whisper:cpp-setup can fetch both). Paths are stored locally; HOTCLIP_WHISPER_CPP_BIN / _MODEL still win when set.",
     whisperCppBinary: "Executable",
     whisperCppModel: "ggml model",
+    whisperCppAlignModel: "Alignment model",
+    whisperCppAlignAuto: "(automatic)",
+    whisperCppAlignHint:
+      "Subtitle alignment keeps only the timings, never the text, so a faster turbo model is enough. Left empty, a turbo model in the transcription model's folder is picked automatically; HOTCLIP_WHISPER_CPP_ALIGN_MODEL works too.",
     whisperCppNotSet: "not set",
     whisperCppPick: "Choose",
     whisperCppReady: "Configured",

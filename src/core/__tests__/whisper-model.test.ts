@@ -5,7 +5,18 @@ import { join } from "path";
 import { bpeTokensToWords, tokensToWords } from "../transcribe/sherpa-offline";
 import { isModelDirComplete, sha256File, WHISPER_TURBO_MODEL, type ModelAsset } from "../models";
 import { whisperEngineSpec, whisperModelDirOverride, WhisperEngine } from "../transcribe/whisper";
-import { resolveWhisperCpp, whisperCppWords, WhisperCppEngine, type WhisperCppJson } from "../transcribe/whisper-cpp";
+import {
+  ALIGN_DECODE_OPTIONS,
+  ALIGN_DECODE_TAG,
+  findTurboModel,
+  resolveWhisperCpp,
+  resolveWhisperCppAlign,
+  whisperCppArgs,
+  whisperCppWords,
+  WhisperCppEngine,
+  WHISPER_CPP_PROMPT_CHARS,
+  type WhisperCppJson,
+} from "../transcribe/whisper-cpp";
 import { transcriptCacheKey } from "../pipeline";
 
 /** Whisper's byte-level BPE marks a word start with U+2581. */
@@ -209,6 +220,82 @@ describe("whisper.cpp engine configuration", () => {
 
   it("explains how to configure itself when asked to transcribe", async () => {
     await expect(new WhisperCppEngine(null).transcribe("x.wav")).rejects.toThrow(/HOTCLIP_WHISPER_CPP_BIN/);
+  });
+});
+
+describe("whisper.cpp forced-alignment model", () => {
+  it("uses a turbo model sitting next to the transcription model", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "hotclip-align-model-"));
+    try {
+      const stored = { whisperCppBin: join(dir, "whisper-cli.exe"), whisperCppModel: join(dir, "ggml-large-v3.bin") };
+      await writeFile(stored.whisperCppModel, "x");
+      // No turbo installed: the transcript's own model aligns, as before.
+      expect(resolveWhisperCppAlign({}, stored)?.model).toBe(stored.whisperCppModel);
+      await writeFile(join(dir, "ggml-large-v3-turbo.bin"), "x");
+      expect(resolveWhisperCppAlign({}, stored)?.model).toBe(join(dir, "ggml-large-v3-turbo.bin"));
+      // Deterministic with several installed: the q5_0 quantisation wins.
+      await writeFile(join(dir, "ggml-large-v3-turbo-q5_0.bin"), "x");
+      expect(resolveWhisperCppAlign({}, stored)?.model).toBe(join(dir, "ggml-large-v3-turbo-q5_0.bin"));
+      // A name that only mentions turbo is not a model.
+      await writeFile(join(dir, "turbo-notes.txt"), "x");
+      expect(findTurboModel(stored.whisperCppModel)).toBe(join(dir, "ggml-large-v3-turbo-q5_0.bin"));
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps the wired-up binary path and CPU flag, swapping only the model", () => {
+    const merged = resolveWhisperCppAlign(
+      { HOTCLIP_WHISPER_CPP_BIN: "/bin/whisper-cli", HOTCLIP_WHISPER_CPP_MODEL: "/m/ggml-large-v3.bin", HOTCLIP_WHISPER_CPP_NO_GPU: "1" },
+      {}
+    );
+    expect(merged).toMatchObject({ binary: "/bin/whisper-cli", model: "/m/ggml-large-v3.bin", noGpu: true });
+    expect(findTurboModel("/nope/ggml-large-v3.bin")).toBeNull();
+    expect(resolveWhisperCppAlign({}, {})).toBeNull();
+  });
+
+  it("lets an explicit alignment model win over the auto-detected turbo", () => {
+    const stored = { whisperCppBin: "/b", whisperCppModel: "/m/ggml-large-v3.bin", whisperCppAlignModel: "/m/ggml-medium.bin" };
+    expect(resolveWhisperCppAlign({}, stored)?.model).toBe("/m/ggml-medium.bin");
+    // The environment variable outranks the saved setting, as everywhere else.
+    expect(resolveWhisperCppAlign({ HOTCLIP_WHISPER_CPP_ALIGN_MODEL: " /m/ggml-small.bin " }, stored)?.model).toBe(
+      "/m/ggml-small.bin"
+    );
+  });
+});
+
+describe("whisper.cpp decode argv", () => {
+  it("carries the aligner's greedy decode, its language and a bounded prompt", () => {
+    const args = whisperCppArgs({ binary: "/b", model: "/m/ggml.bin" }, "/t/a.wav", "/t/out", {
+      language: "tr",
+      prompt: "x".repeat(WHISPER_CPP_PROMPT_CHARS + 50),
+      maxContext: 0,
+      ...ALIGN_DECODE_OPTIONS,
+    });
+
+    const flag = (name: string): string | true | null => {
+      const at = args.indexOf(name);
+      return at < 0 ? null : args[at + 1] ?? true;
+    };
+    expect(flag("-l")).toBe("tr");
+    expect(flag("-bs")).toBe("1");
+    expect(flag("-bo")).toBe("1");
+    expect(args).toContain("-nf");
+    expect(flag("--max-context")).toBe("0");
+    // Whisper.cpp keeps its prompt context bounded; the frame is cut to fit.
+    expect((flag("--prompt") as string).length).toBe(WHISPER_CPP_PROMPT_CHARS);
+    // The CPU flag is a property of the wiring, not of the decode options.
+    expect(args).not.toContain("-ng");
+    expect(whisperCppArgs({ binary: "/b", model: "/m", noGpu: true }, "/t/a.wav", "/t/out")).toContain("-ng");
+  });
+
+  it("keeps ALIGN_DECODE_TAG in step with the flags it names", () => {
+    const args = whisperCppArgs({ binary: "/b", model: "/m" }, "/t/a.wav", "/t/out", ALIGN_DECODE_OPTIONS);
+    const flag = (name: string): string => args[args.indexOf(name) + 1];
+    expect(ALIGN_DECODE_TAG).toBe(`bs${flag("-bs")}-bo${flag("-bo")}-nf`);
+    expect(args).toContain("-nf");
+    // "auto" is what whisper.cpp calls language detection; it is not a hint.
+    expect(args[args.indexOf("-l") + 1]).toBe("auto");
   });
 });
 

@@ -11,6 +11,7 @@
  *
  *   HOTCLIP_WHISPER_CPP_BIN=/path/to/whisper-cli(.exe)
  *   HOTCLIP_WHISPER_CPP_MODEL=/path/to/ggml-large-v3-turbo.bin
+ *   HOTCLIP_WHISPER_CPP_ALIGN_MODEL=/path/to/ggml-large-v3-turbo-q5_0.bin
  *   HOTCLIP_WHISPER_CPP_NO_GPU=1   # force -ng (CPU) on a GPU build
  *
  * `pnpm whisper:cpp-setup` downloads a build plus a model and prints the two
@@ -21,6 +22,7 @@
 import { spawn, execFile } from "child_process";
 import { cpus, tmpdir } from "os";
 import { mkdtemp, readFile, rm, stat } from "fs/promises";
+import { readdirSync } from "fs";
 import { dirname, basename, join } from "path";
 import { promisify } from "util";
 import { resolveFfmpegPath } from "../binaries";
@@ -50,11 +52,58 @@ export interface WhisperCppConfig {
  */
 export function resolveWhisperCpp(
   env: NodeJS.ProcessEnv = process.env,
-  stored: { whisperCppBin?: string; whisperCppModel?: string } = readAppSettings(userDataDir())
+  stored: { whisperCppBin?: string; whisperCppModel?: string; whisperCppAlignModel?: string } = readAppSettings(userDataDir())
 ): WhisperCppConfig | null {
   const binary = env.HOTCLIP_WHISPER_CPP_BIN?.trim() || stored.whisperCppBin?.trim();
   const model = env.HOTCLIP_WHISPER_CPP_MODEL?.trim() || stored.whisperCppModel?.trim();
   return binary && model ? { binary, model, noGpu: env.HOTCLIP_WHISPER_CPP_NO_GPU === "1" } : null;
+}
+
+/** A turbo ggml model sitting in the same folder as the configured one. */
+const TURBO_MODEL = /turbo/i;
+
+/**
+ * A turbo model in `model`'s own folder, or null when there is none.
+ * Deterministic when several are installed: a q5_0 quantisation wins, then the
+ * shortest name, then alphabetical order.
+ */
+export function findTurboModel(model: string): string | null {
+  const folder = dirname(model);
+  let names: string[];
+  try {
+    names = readdirSync(folder);
+  } catch {
+    return null;
+  }
+  const candidates = names
+    .filter((name) => TURBO_MODEL.test(name) && /\.(bin|ggml|gguf)$/i.test(name))
+    .map((name) => join(folder, name))
+    .filter((path) => path !== model)
+    .sort((a, b) => Number(/q5_0/i.test(b)) - Number(/q5_0/i.test(a)) || a.length - b.length || a.localeCompare(b));
+  return candidates[0] ?? null;
+}
+
+/**
+ * The model the forced aligner decodes with.
+ *
+ * Alignment keeps only the decoder's token times, never its text, so it does not
+ * have to run the user's transcription model. large-v3-turbo shares large-v3's
+ * decoder with a smaller encoder (809M against 1.55B), and on real Turkish cues
+ * it measured the same alignment — 95% LCS match and 169 of 172 words aligned,
+ * against large-v3's 172 — for 29% less decode (33.9 s vs 47.7 s on 101.8 s of
+ * concatenated cue audio). So a turbo model next to the configured model is used
+ * unless the user picks an alignment model of their own.
+ */
+export function resolveWhisperCppAlign(
+  env: NodeJS.ProcessEnv = process.env,
+  stored: { whisperCppBin?: string; whisperCppModel?: string; whisperCppAlignModel?: string } = readAppSettings(userDataDir())
+): WhisperCppConfig | null {
+  const base = resolveWhisperCpp(env, stored);
+  if (!base) return null;
+  const chosen = env.HOTCLIP_WHISPER_CPP_ALIGN_MODEL?.trim() || stored.whisperCppAlignModel?.trim();
+  if (chosen) return { ...base, model: chosen };
+  const turbo = findTurboModel(base.model);
+  return turbo ? { ...base, model: turbo } : base;
 }
 
 interface WhisperCppToken {
@@ -185,21 +234,44 @@ export interface WhisperCppRunOptions {
    * ("sizi?-i-ki-di-mı…"); leave undefined for normal transcription.
    */
   maxContext?: number;
+  /**
+   * Decode shaping for the forced aligner. Its audio is a run of short cue
+   * windows whose text is already known, so a wide beam buys nothing: greedy
+   * plus no temperature fallback measured the same alignment (95% match, 0.26 s
+   * repeat deviation) for 13% less decode on large-v3 and 8% on turbo.
+   * whisper.cpp's defaults are `-bs 5` (beam search) and the fallback ladder.
+   */
+  beamSize?: number;
+  /** whisper.cpp `-bo` (best-of); only meaningful for sampling decoders. */
+  bestOf?: number;
+  /** whisper.cpp `-nf`: skip the temperature fallback ladder. */
+  noFallback?: boolean;
   onFraction?: (fraction: number) => void;
   signal?: AbortSignal;
 }
 
+/** Decode the forced aligner runs with; `ALIGN_DECODE_TAG` names it for caches. */
+export const ALIGN_DECODE_OPTIONS: WhisperCppRunOptions = { beamSize: 1, bestOf: 1, noFallback: true };
 /**
- * Run the CLI once on a 16 kHz mono WAV and return the parsed
- * `--output-json-full` payload. Shared by the transcription engine and the
- * forced aligner; spawns one process, so callers batch their work per clip.
+ * Cache-identity tag for `ALIGN_DECODE_OPTIONS`. A decode change moves token
+ * times, so every alignment cache entry written under a different decode must
+ * miss; keep this in step with the options above (`whisper-cpp.test.ts` does).
  */
-export async function runWhisperCpp(
+export const ALIGN_DECODE_TAG = "bs1-bo1-nf";
+
+/** whisper.cpp keeps its prompt context bounded; 800 characters fit it. */
+export const WHISPER_CPP_PROMPT_CHARS = 800;
+
+/**
+ * The CLI's argv for one run. Pure, so the flag set the aligner depends on is
+ * testable without spawning a decoder.
+ */
+export function whisperCppArgs(
   config: WhisperCppConfig,
   wavPath: string,
   outBase: string,
   options: WhisperCppRunOptions = {}
-): Promise<WhisperCppJson> {
+): string[] {
   const language = options.language && options.language !== "auto" ? options.language : "auto";
   const threads = Math.max(2, Math.min(8, cpus().length - 2));
   const args = [
@@ -213,9 +285,27 @@ export async function runWhisperCpp(
   ];
   // whisper.cpp keeps prompt context bounded; a cue's text fits comfortably.
   const prompt = options.prompt?.trim();
-  if (prompt) args.push("--prompt", prompt.slice(0, 800));
+  if (prompt) args.push("--prompt", prompt.slice(0, WHISPER_CPP_PROMPT_CHARS));
   if (options.maxContext !== undefined) args.push("--max-context", String(options.maxContext));
+  if (options.beamSize !== undefined) args.push("-bs", String(options.beamSize));
+  if (options.bestOf !== undefined) args.push("-bo", String(options.bestOf));
+  if (options.noFallback) args.push("-nf");
   if (config.noGpu) args.push("-ng");
+  return args;
+}
+
+/**
+ * Run the CLI once on a 16 kHz mono WAV and return the parsed
+ * `--output-json-full` payload. Shared by the transcription engine and the
+ * forced aligner; spawns one process, so callers batch their work per clip.
+ */
+export async function runWhisperCpp(
+  config: WhisperCppConfig,
+  wavPath: string,
+  outBase: string,
+  options: WhisperCppRunOptions = {}
+): Promise<WhisperCppJson> {
+  const args = whisperCppArgs(config, wavPath, outBase, options);
 
   await new Promise<void>((resolve, reject) => {
     const child = spawn(config.binary, args, { cwd: dirname(config.binary), windowsHide: true });

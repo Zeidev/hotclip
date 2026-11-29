@@ -70,6 +70,10 @@ export const zh = {
     whisperCppDesc: "接入你自己的 whisper.cpp 与 ggml 模型,用 GPU 转写 90+ 语种。HotClip 不捆绑也不下载它们:在这里选择 whisper-cli 可执行文件与模型文件即可(可用 pnpm whisper:cpp-setup 获取两者)。路径保存在本机;设置了环境变量时仍以 HOTCLIP_WHISPER_CPP_BIN / _MODEL 为准。",
     whisperCppBinary: "可执行文件",
     whisperCppModel: "ggml 模型",
+    whisperCppAlignModel: "对齐模型",
+    whisperCppAlignAuto: "(自动)",
+    whisperCppAlignHint:
+      "字幕对齐只取时间戳、不用文本,所以更快的 turbo 模型就够了。留空时自动选用转写模型同目录下的 turbo;HOTCLIP_WHISPER_CPP_ALIGN_MODEL 同样生效。",
     whisperCppNotSet: "未设置",
     whisperCppPick: "选择",
     whisperCppReady: "已配置",

@@ -171,14 +171,18 @@ export interface AsrEngineInfo {
 /**
  * whisper.cpp GPU tier wiring. `binary`/`model` are the effective pair (an
  * environment variable wins over the saved setting); `stored` shows what the
- * settings screen will edit.
+ * settings screen will edit. `alignModel` is the model forced alignment
+ * decodes with — the transcription model unless a turbo model sits next to it
+ * or the user picked one.
  */
 export interface WhisperCppStatus {
   binary: string | null;
   model: string | null;
+  /** The model forced alignment will decode with, or null when not wired up. */
+  alignModel: string | null;
   /** True when the effective pair came from HOTCLIP_WHISPER_CPP_* variables. */
   fromEnv: boolean;
-  stored: { binary: string | null; model: string | null };
+  stored: { binary: string | null; model: string | null; alignModel: string | null };
 }
 
 export interface TranscribeProgressEvent {
@@ -1130,10 +1134,10 @@ export interface HotClipApi {
   openFolder: (path: string) => void;
   /** whisper.cpp GPU 档的当前接线(环境变量优先于已保存设置)。 */
   whisperCppGet: () => Promise<WhisperCppStatus>;
-  /** 保存/清除 whisper.cpp 的可执行文件与模型路径。 */
-  whisperCppSet: (binary: string | null, model: string | null) => Promise<WhisperCppStatus>;
+  /** 保存/清除 whisper.cpp 的可执行文件、转写模型与对齐模型路径。 */
+  whisperCppSet: (binary: string | null, model: string | null, alignModel: string | null) => Promise<WhisperCppStatus>;
   /** 文件选择器:挑 whisper.cpp 可执行文件或 ggml 模型;取消返回 null。 */
-  selectWhisperCppFile: (kind: "binary" | "model") => Promise<string | null>;
+  selectWhisperCppFile: (kind: "binary" | "model" | "alignModel") => Promise<string | null>;
   /** 开始监听文件夹:新录播写完落稳后自动全托管切片。 */
   watchStart: (dir: string, llm: LlmConfig, outDir?: string, detection?: DetectionOptions) => Promise<void>;
   watchStop: () => Promise<void>;

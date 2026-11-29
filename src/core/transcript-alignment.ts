@@ -19,6 +19,17 @@ export function alignmentLanguage(language: string, text: string): string | null
   return null;
 }
 
+/**
+ * whisper.cpp's `-l`, or undefined to let the model detect the language.
+ * Only a real code is passed on: a transcript's "auto" means "you decide", and
+ * a display name the decoder does not know would just be a wrong hint.
+ */
+export function decodeLanguageHint(language: string | undefined): string | undefined {
+  if (!language) return undefined;
+  const normalized = LANGUAGE_NAMES[language] ?? language.trim().toLowerCase().split("-")[0];
+  return /^[a-z]{2,3}$/.test(normalized) && normalized !== "auto" ? normalized : undefined;
+}
+
 /** Preview only. Caller explicitly applies it as one undoable transcript edit. */
 export async function previewTranscriptAlignment(
   file: string, transcript: Transcript, request: AlignmentRequest, modelsRoot: string, signal?: AbortSignal,
@@ -34,7 +45,10 @@ export async function previewTranscriptAlignment(
   signal?.throwIfAborted();
   const result: AlignmentPreview = { segments: [], skipped: [], alignedWords: 0, uncertainWords: 0 };
   const align = createClipAligner(modelsRoot, signal);
-  const whisperCppAlign = request.engine === "whisper-cpp" && !injected ? createWhisperCppAligner(signal) : null;
+  const whisperCppAlign =
+    request.engine === "whisper-cpp" && !injected
+      ? createWhisperCppAligner(signal, undefined, undefined, decodeLanguageHint(request.language ?? transcript.language))
+      : null;
   if (request.engine === "whisper-cpp" && !whisperCppAlign && !injected) {
     throw new Error("whisper-cpp:not-configured (Settings › Storage › Whisper.cpp (GPU))");
   }

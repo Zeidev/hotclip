@@ -131,7 +131,7 @@ describe("createExportAligner", () => {
     expect(outcome.words.has(1)).toBe(true);
   });
 
-  it("keeps estimates and reports a failed chunk instead of failing the export", async () => {
+  it("keeps estimates and reports a failed run instead of failing the export", async () => {
     const { dir, source, config } = await fixture();
     vi.mocked(createWhisperCppAligner).mockReturnValue(
       vi.fn(async () => {
@@ -176,7 +176,7 @@ describe("createExportAligner", () => {
     expect(outcome.skipped.has(1)).toBe(false);
   });
 
-  it("reports monotonic progress across chunks", async () => {
+  it("decodes every span in one run and reports the decoder's own progress", async () => {
     const { dir, source, config } = await fixture();
     let reportFraction: ((fraction: number) => void) | undefined;
     vi.mocked(createWhisperCppAligner).mockImplementation((_signal, _config, onFraction) => {
@@ -191,15 +191,35 @@ describe("createExportAligner", () => {
 
     const seen: number[] = [];
     const targets = Array.from({ length: 21 }, (_, i) => target(i + 1, { startSec: 0, endSec: 5 }));
-    await createExportAligner({ cacheDir: dir, config, onProgress: (fraction) => seen.push(fraction) })!(
+    const outcome = await createExportAligner({ cacheDir: dir, config, onProgress: (fraction) => seen.push(fraction) })!(
       source,
       targets
     );
 
-    // 21 spans exceed the 20-target chunk cap: two decoder processes.
+    // 21 spans, one decoder process — never one chunk per 20 targets.
+    expect(createWhisperCppAligner).toHaveBeenCalledTimes(1);
+    expect(outcome.runs).toBe(1);
+    expect(seen).toEqual([0.5, 1]);
     expect(reportFraction).toBeTypeOf("function");
-    expect(seen.length).toBeGreaterThanOrEqual(3);
-    expect(seen).toEqual([...seen].sort((a, b) => a - b));
-    expect(seen.at(-1)).toBe(1);
+  });
+
+  it("hands the transcript's language to the decoder and to the cache identity", async () => {
+    const { dir, source, config } = await fixture();
+    const aligner = decodeWith((span) => aligned(span.words));
+    const batch = createExportAligner({ cacheDir: dir, config, language: "tr" })!;
+    // Only the target language itself reaches the decoder; the cache key it
+    // wrote must not be replayed once the language changes.
+    expect(createWhisperCppAligner).toHaveBeenCalledWith(undefined, config, expect.any(Function), "tr");
+
+    await batch(source, [target(1)]);
+    expect(aligner).toHaveBeenCalledTimes(1);
+
+    const replay = await createExportAligner({ cacheDir: dir, config, language: "tr" })!(source, [target(1)]);
+    expect(replay.runs).toBe(0);
+    expect(aligner).toHaveBeenCalledTimes(1);
+
+    const other = await createExportAligner({ cacheDir: dir, config, language: "en" })!(source, [target(1)]);
+    expect(other.runs).toBe(1);
+    expect(aligner).toHaveBeenCalledTimes(2);
   });
 });
