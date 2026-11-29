@@ -17,6 +17,8 @@ models/
 .whisper-cpp-gpu/
 .smoke/
 .test-tmp/
+.tmp/
+.seamtmp/
 .pnpm-home/
 .npm-cache/
 .electron-cache/
