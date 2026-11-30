@@ -59,18 +59,7 @@ import {
   topMoments,
   type SignalMoment,
 } from "./moments";
-import { completeUtteranceTail } from "./complete";
-
-/**
- * 时长档过滤界:目标范围外放容差(下 0.5×/上 1.5×)——LLM 轻微超标的候选
- * 留给用户决定,离谱的直接丢;绝对下限 4 秒防碎片。
- */
-export function clipLengthBounds(length: ClipLength = "standard"): { lo: number; hi: number } {
-  const r = CLIP_LENGTH_RANGES[length];
-  // The explicit 1–2 minute preset keeps the selected source duration in range.
-  if (length === "extended") return { lo: r.minSec, hi: r.maxSec };
-  return { lo: Math.max(4, Math.round(r.minSec * 0.5)), hi: Math.round(r.maxSec * 1.5) };
-}
+import { completeUtteranceTail, growUtteranceWindow } from "./complete";
 
 /**
  * Pollinations' keyless tier serves a reasoning model with a small output
@@ -946,7 +935,10 @@ export async function detectHighlights(
   if (passed.length === 0) throw passes[0].error ?? new Error("highlight selection failed");
   const selections = passed.flat();
 
-  const { lo, hi } = clipLengthBounds(length);
+  // 档位区间就是硬界。下界过去是 0.5× 容差(标准档 4 秒)——那正是 6–10 秒的
+  // 碎片活下来的原因;现在短于下限的候选先按整句长大(见 growUtteranceWindow),
+  // 长不起来才丢。
+  const { minSec: lo, maxSec: hi } = CLIP_LENGTH_RANGES[length ?? "standard"];
   const candidates: HighlightCandidate[] = [];
   for (const sel of selections) {
     const resolved = resolveSelection(transcript, sel);
@@ -957,7 +949,7 @@ export async function detectHighlights(
     const snappedToCues = snapSelectionToCues(transcript, resolved);
     // 尾部补齐:导入字幕里一句话常被切成好几个 kutu,切在 kutu 尾=最后一句只
     // 剩一半。多段拼接不补——各段的尾本来就是 LLM 挑的完整意思。
-    const bounded =
+    const tailed =
       (snappedToCues.pieces?.length ?? 0) > 1
         ? snappedToCues
         : (() => {
@@ -970,6 +962,23 @@ export async function detectHighlights(
                   ...snappedToCues,
                   endSec: tail.endSec,
                   text: textInRange(transcript, snappedToCues.startSec, tail.endSec),
+                };
+          })();
+    // 短窗口按整句长大:LLM 引的常常只有一句(实测 30 个候选里 12 个短于 15 秒),
+    // 按长度直接丢掉等于把它挑中的爆点白扔。多段拼接不长大——各段的边界就是
+    // LLM 分开框出来的「对照」,往外扩会把中间那段无关的话又吃回来。
+    const bounded =
+      (tailed.pieces?.length ?? 0) > 1
+        ? tailed
+        : (() => {
+            const grown = growUtteranceWindow(transcript, tailed.startSec, tailed.endSec, { minSec: lo, maxSec: hi });
+            return grown.addedCues <= 0
+              ? tailed
+              : {
+                  ...tailed,
+                  startSec: grown.startSec,
+                  endSec: grown.endSec,
+                  text: textInRange(transcript, grown.startSec, grown.endSec),
                 };
           })();
     // 时长按「成片时长」算:多段拼接是各段之和,不是跨度(跨度可能有十几分钟)
@@ -1140,7 +1149,12 @@ export async function detectMoments(
         const fit = fitMomentToSpeech(transcript, m.startSec, m.endSec);
         if (!fit) return null;
         const endSec = Math.min(fit.endSec, fit.startSec + range.maxSec);
-        return endSec - fit.startSec >= range.minSec * 0.5 ? { ...m, startSec: fit.startSec, endSec } : null;
+        // 信号窗口和文本通道同一套长度规则:短了先按整句长大,长不到下限才丢
+        const grown = growUtteranceWindow(transcript, fit.startSec, endSec, {
+          minSec: range.minSec,
+          maxSec: range.maxSec,
+        });
+        return grown.ok ? { ...m, startSec: grown.startSec, endSec: grown.endSec } : null;
       })
       .filter((m): m is SignalMoment => m !== null)
   );

@@ -79,6 +79,68 @@ export function completeUtteranceTail(transcript: Transcript, endSec: number, op
   };
 }
 
+/** 窗口按整句长大后的边界与结果。 */
+export interface GrownWindow {
+  startSec: number;
+  endSec: number;
+  /** 为长大接进来的整句数(0 = 窗口没动)。 */
+  addedCues: number;
+  /** 窗口落在 [minSec, maxSec] 内。 */
+  ok: boolean;
+}
+
+export interface GrowOptions {
+  /** 目标下限:短于这个时长就要长大(秒)。 */
+  minSec: number;
+  /** 长大后的上限(秒)——够不到下限时宁可原样,不越档。 */
+  maxSec: number;
+}
+
+/**
+ * 短窗口按整句长大到目标区间:先往后接整句,不够再往前接。
+ *
+ * 为什么:LLM 引的是「那句话」,常常只有一句——实测真实项目 30 个候选里 12 个
+ * 短于 15 秒(最短 4.9 秒),而按长度直接丢掉等于把它挑中的爆点白扔:同一批
+ * 候选里 12/12 都能靠邻句进入 15–60 秒区间,长大后的窗口彼此不重叠。
+ *
+ * 先往后接(钩子的兑现句在后面,接它比接铺垫有用),不够再往前接铺垫;
+ * 只在整句边界上落刀,上限一到就停。
+ */
+export function growUtteranceWindow(
+  transcript: Transcript,
+  startSec: number,
+  endSec: number,
+  options: GrowOptions
+): GrownWindow {
+  const segs = transcript.segments;
+  const { minSec, maxSec } = options;
+  let start = startSec;
+  let end = endSec;
+  let addedCues = 0;
+  if (end - start >= minSec) return { startSec: start, endSec: end, addedCues, ok: end - start <= maxSec };
+  // 往后:end 之后第一个结束的整句 → 依次接后面的整句
+  let forward = segs.findIndex((s) => s.endSec > end + EPS);
+  for (let step = 0; step < MAX_STEPS && end - start < minSec && forward >= 0 && forward < segs.length; step++, forward++) {
+    const next = segs[forward]!.endSec;
+    if (next - start > maxSec) break;
+    end = next;
+    addedCues++;
+  }
+  // 往前:start 之前最后一个开始的整句 → 依次往前接
+  let backward = -1;
+  for (let i = 0; i < segs.length; i++) {
+    if (segs[i]!.startSec < start - EPS) backward = i;
+    else break;
+  }
+  for (let step = 0; step < MAX_STEPS && end - start < minSec && backward >= 0; step++, backward--) {
+    const prev = segs[backward]!.startSec;
+    if (end - prev > maxSec) break;
+    start = prev;
+    addedCues++;
+  }
+  return { startSec: start, endSec: end, addedCues, ok: end - start >= minSec && end - start <= maxSec };
+}
+
 /**
  * `end` bir kutu bitişinde/boşlukta ise: o kutu cümle sonuyla bitmiyorsa ve
  * sonraki kutu duraklama eşiği içinde başlıyorsa sonraki kutunun bitişini döner.

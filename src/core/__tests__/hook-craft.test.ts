@@ -10,7 +10,7 @@ const LANGS = ["zh", "tr", "en"] as const;
 const CJK = /[一-鿿]/;
 const TURKISH_LETTERS = /[ğĞıİşŞçÇöÖüÜ]/;
 /** highlightSystemPrompt 会 replace 这些时长档位字符串——教义块里绝不能有。 */
-const LENGTH_TIERS = ["8~40 秒", "8–40 seconds", "8–40 saniye", "60~120 秒", "40~90 秒"];
+const LENGTH_TIERS = ["15~60 秒", "15–60 seconds", "15–60 saniye", "60~120 秒", "40~90 秒"];
 
 describe("hookCraftSection", () => {
   it("三语区块都非空、以标题行开头、同一语言稳定同文", () => {
@@ -104,9 +104,9 @@ describe("pickLineRules", () => {
       const s = pickLineRules(lang);
       expect(s.trim().length).toBeGreaterThan(20);
       expect(s.length).toBeLessThan(hookCraftSection(lang).length);
-      expect(s).not.toContain("8~40 秒");
-      expect(s).not.toContain("8–40 seconds");
-      expect(s).not.toContain("8–40 saniye");
+      expect(s).not.toContain("15~60 秒");
+      expect(s).not.toContain("15–60 seconds");
+      expect(s).not.toContain("15–60 saniye");
     }
     expect(CJK.test(pickLineRules("en"))).toBe(false);
     expect(CJK.test(pickLineRules("tr"))).toBe(false);

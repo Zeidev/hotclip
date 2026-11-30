@@ -465,7 +465,7 @@ export const tr = {
     lengthShort: "Süre: kısa · 10-30sn",
     lengthStandard: "Süre: standart",
     lengthLong: "Süre: uzun · 40-90sn",
-    lengthHint: "Hedef klip süresi — döngü için tıklayın ve yeniden algılayın. Kısa: hızlı dikey tempo (TikTok izlenme dostu); Standart: 8-40sn; Uzun: podcast/YouTube vurucu bölümleri",
+    lengthHint: "Hedef klip süresi — döngü için tıklayın ve yeniden algılayın. Kısa: hızlı dikey tempo (TikTok izlenme dostu); Standart: 15-60sn; Uzun: podcast/YouTube vurucu bölümleri. Aralığın altında kalan seçim atılmaz, sonraki cümlelerle uzatılır",
     productsPlaceholder: "Ürün kelimeleri, virgülle ayırın (canlı satış modu)",
     productsHint: "Tanıtılan ürünleri girin (örn. peçete, yüz kremi); yeniden algılamak için Enter — demo/sunum/fiyat bölümlerini öne alır, oyalanma ve saf etkileşim tuzağını dışlar; eşleşen ürün kelimeleri klip anahtar kelimelerine katılır ve etiketlenir",
     editTitleHint: "Başlığı düzenle — dosya adı, başlık kartı ve paylaşım metni için kullanılır",

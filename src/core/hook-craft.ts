@@ -9,7 +9,7 @@
  *
  * 三语各自原生(土耳其语的钩子句式不是英文的翻译),英文/土耳其语块里不许
  * 出现中文(CJK 泄漏是品类判据踩过的坑)。块里刻意不出现时长档位字符串
- * ("8~40 秒"/"8–40 seconds"/"8–40 saniye")——highlightSystemPrompt 会按
+ * ("15~60 秒"/"15–60 seconds"/"15–60 saniye")——highlightSystemPrompt 会按
  * 档位对这些字符串做 replace,教义块混进去会被误伤。
  *
  * 质检口径见 hook-quality.ts:教义说什么,那边就查什么。

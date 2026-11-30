@@ -54,7 +54,7 @@ const USAGE = `HotClip CLI —— 本地 AI 切片,素材不出电脑
   highlights / clip 共用选项:
       --genre <id>           直播品类;默认 auto,非法值会列出全部可选项
       --genre-custom <文本> 自定义判据,非空时覆盖所选品类的内置判据
-      --clip-length <档位>   short=10-30s / standard=8-40s / long=40-90s / extended=60-120s
+      --clip-length <档位>   short=10-30s / standard=15-60s / long=40-90s / extended=60-120s
       --max-clips N          最多 1-40 条(默认 12);不足时保留实际候选,不凑数;超过 12 条会分窗口多次选段(更慢、更贵,但覆盖整条时间线)
       --prompt-lang <语言>   AI 提示词语言:auto(默认,按转写/文本判定)/ zh / tr / en。导入字幕没有引擎语言,判定猜错时用它钉死(标题/钩子/理由也跟随该语言)
 

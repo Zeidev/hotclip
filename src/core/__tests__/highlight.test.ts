@@ -1,6 +1,8 @@
 import { describe, it, expect } from "vitest";
 import { normalizeText, buildTokenIndex, matchQuote, resolveSelection } from "../highlight/match";
-import { parseSelections, dropOverlaps, parseReviews, applyReviews, holdUnreviewed, normalizeScores, clipLengthBounds, mergeProductKeywords, PAYOFF_FLOOR } from "../highlight/detect";
+import { parseSelections, dropOverlaps, parseReviews, applyReviews, holdUnreviewed, normalizeScores, mergeProductKeywords, PAYOFF_FLOOR } from "../highlight/detect";
+import { growUtteranceWindow } from "../highlight/complete";
+import { CLIP_LENGTH_RANGES } from "../../shared/detection-options";
 import {
   buildHighlightPrompt,
   buildMomentPrompt,
@@ -522,7 +524,7 @@ describe("Türkçe prompt yolu", () => {
   });
 
   it("süre kademesi Türkçe satırı da yeniden yazar", () => {
-    expect(highlightSystemPrompt(trTx)).toContain("Süre 8–40 saniye");
+    expect(highlightSystemPrompt(trTx)).toContain("Süre 15–60 saniye");
     expect(highlightSystemPrompt(trTx, "short")).toContain("Süre 10–30 saniye");
     expect(highlightSystemPrompt(trTx, "extended")).toContain("Süre 60–120 saniye");
   });
@@ -622,8 +624,8 @@ describe("钩子写法教义与 titleFix(v0.38)", () => {
   });
 
   it("加了教义块也没破时长改写(档位字符串仍被替换)", () => {
-    expect(highlightSystemPrompt(zhTx)).toContain("时长 8~40 秒");
-    expect(highlightSystemPrompt(zhTx, "short")).toContain("时长 10~30 秒(硬要求,宁短勿超)");
+    expect(highlightSystemPrompt(zhTx)).toContain("时长 15~60 秒");
+    expect(highlightSystemPrompt(zhTx, "short")).toContain("时长 10~30 秒(硬性区间");
     expect(highlightSystemPrompt(trTx, "extended")).toContain("Süre 60–120 saniye");
     expect(highlightSystemPrompt(enTx, "long")).toContain("Length 40–90 seconds");
   });
@@ -668,19 +670,61 @@ describe("钩子写法教义与 titleFix(v0.38)", () => {
 describe("时长档 (clip length)", () => {
   it("standard 保持原 system prompt;short/long 改写时长行(中英)", () => {
     const zh = makeTranscript(["第一句话。", "第二句话。"]);
-    expect(highlightSystemPrompt(zh)).toContain("时长 8~40 秒");
-    expect(highlightSystemPrompt(zh, "short")).toContain("时长 10~30 秒(硬要求,宁短勿超)");
+    expect(highlightSystemPrompt(zh)).toContain("时长 15~60 秒");
+    expect(highlightSystemPrompt(zh, "short")).toContain("时长 10~30 秒(硬性区间");
     expect(highlightSystemPrompt(zh, "long")).toContain("时长 40~90 秒");
     const en: Transcript = { ...makeTranscript(["First sentence here.", "Second sentence there."]), language: "en" };
-    expect(highlightSystemPrompt(en, "short")).toContain("Length 10–30 seconds (hard requirement)");
+    expect(highlightSystemPrompt(en, "short")).toContain("Length 10–30 seconds (hard window");
     expect(highlightSystemPrompt(en, "long")).toContain("Length 40–90 seconds");
   });
 
-  it("clipLengthBounds:目标外放容差,绝对下限 4 秒", () => {
-    expect(clipLengthBounds("standard")).toEqual({ lo: 4, hi: 60 });
-    expect(clipLengthBounds("short")).toEqual({ lo: 5, hi: 45 });
-    expect(clipLengthBounds("long")).toEqual({ lo: 20, hi: 135 });
-    expect(clipLengthBounds()).toEqual(clipLengthBounds("standard"));
+  it("档位区间就是硬界:standard 15–60,下界不再打 0.5× 折扣", () => {
+    expect(CLIP_LENGTH_RANGES.standard).toEqual({ minSec: 15, maxSec: 60 });
+    expect(CLIP_LENGTH_RANGES.short).toEqual({ minSec: 10, maxSec: 30 });
+    expect(CLIP_LENGTH_RANGES.long).toEqual({ minSec: 40, maxSec: 90 });
+    expect(CLIP_LENGTH_RANGES.extended).toEqual({ minSec: 60, maxSec: 120 });
+  });
+});
+
+describe("短窗口按整句长大 (growUtteranceWindow)", () => {
+  // makeTranscript:每字 0.2 秒,句间 0.5 秒 → 2 秒的话 + 0.5 秒空隙 = 每句 2.5 秒
+  const tx = makeTranscript(Array.from({ length: 8 }, (_, i) => `第${i + 1}句独立完整的话`));
+  const cueStarts = tx.segments.map((s) => s.startSec);
+  const cueEnds = tx.segments.map((s) => s.endSec);
+
+  it("够长就不动", () => {
+    expect(growUtteranceWindow(tx, 0, 20, { minSec: 15, maxSec: 60 })).toEqual({
+      startSec: 0, endSec: 20, addedCues: 0, ok: true,
+    });
+  });
+  it("短了往后接整句,落点永远是整句边界", () => {
+    const first = tx.segments[0]!;
+    const grown = growUtteranceWindow(tx, first.startSec, first.endSec, { minSec: 15, maxSec: 60 });
+    expect(grown.addedCues).toBeGreaterThan(0);
+    expect(grown.endSec - grown.startSec).toBeGreaterThanOrEqual(15);
+    expect(grown.ok).toBe(true);
+    expect(cueEnds).toContain(grown.endSec);
+    // 起点没动:往后接就够了(钩子的兑现句在后面)
+    expect(grown.startSec).toBe(first.startSec);
+  });
+  it("往后接不到下限时往回接铺垫", () => {
+    const last = tx.segments[tx.segments.length - 1]!;
+    const grown = growUtteranceWindow(tx, last.startSec, last.endSec, { minSec: 15, maxSec: 60 });
+    expect(grown.ok).toBe(true);
+    expect(grown.endSec).toBe(last.endSec);
+    expect(grown.startSec).toBeLessThan(last.startSec);
+    expect(cueStarts).toContain(grown.startSec);
+  });
+  it("上限一到就停,不越档", () => {
+    const grown = growUtteranceWindow(tx, 0, 2, { minSec: 15, maxSec: 12 });
+    expect(grown.endSec - grown.startSec).toBeLessThanOrEqual(12);
+    expect(grown.ok).toBe(false); // 长不到下限 → 调用方按长度丢掉
+  });
+  it("整条稿都不够长时如实报告长不到位", () => {
+    const tiny = makeTranscript(["甲乙丙丁戊"]);
+    const grown = growUtteranceWindow(tiny, 0, tiny.segments[0]!.endSec, { minSec: 15, maxSec: 60 });
+    expect(grown.ok).toBe(false);
+    expect(grown.addedCues).toBe(0);
   });
 });
 
@@ -759,7 +803,7 @@ describe("商品讲解模式 (product mode)", () => {
   it("商品段与时长档改写可叠加", () => {
     const zh = makeTranscript(["第一句话。", "第二句话。"]);
     const sys = highlightSystemPrompt(zh, "short", ["抽纸"]);
-    expect(sys).toContain("时长 10~30 秒(硬要求,宁短勿超)");
+    expect(sys).toContain("时长 10~30 秒(硬性区间");
     expect(sys).toContain("【商品讲解模式】");
   });
 

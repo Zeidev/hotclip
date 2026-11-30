@@ -16,10 +16,10 @@ import { autoClip, detectForPipeline, validateDetectionOptions } from "../pipeli
 import { importSubtitleFile } from "../subtitle-import";
 import { exportClips } from "../export";
 import { collectSignalsEvidence } from "../media-evidence";
-import { clipLengthBounds, REVIEW_BATCH } from "../highlight/detect";
+import { REVIEW_BATCH } from "../highlight/detect";
 import { highlightSystemPrompt } from "../highlight/prompt";
 import { genrePauseGapSec } from "../genre";
-import { detectionOptionsFromPrefs } from "../../shared/detection-options";
+import { detectionOptionsFromPrefs, CLIP_LENGTH_RANGES } from "../../shared/detection-options";
 
 const transcript: Transcript = {
   engine: "test", language: "zh", durationSec: 1300,
@@ -66,7 +66,7 @@ describe("selection controls reach actual detection and export", () => {
   it("asks for ten 1–2 minute clips, caps an overproducing model, and exports with game pacing", async () => {
     const result = await autoClip("/source.mp4", { ...config, clipLength: "extended", maxClips: 10, genre: { id: "game", custom: "只选完整的翻盘过程" } });
     expect(requests[0].messages[0].content).toContain("时长 60~120 秒");
-    expect(requests[0].messages[0].content).not.toContain("2~8 句");
+    expect(requests[0].messages[0].content).not.toContain("3~12 句");
     expect(requests[0].messages[0].content).toContain("只选完整的翻盘过程");
     expect(requests[0].messages[0].content).not.toContain("本场是游戏直播");
     expect(requests[0].messages[1].content).toContain("最多 10 个");
@@ -83,7 +83,7 @@ describe("selection controls reach actual detection and export", () => {
     const short = { ...transcript, segments: transcript.segments.map((s) => ({ ...s, endSec: s.startSec + 20 })) };
     vi.mocked(importSubtitleFile).mockResolvedValue(short);
     const result = await autoClip("/source.mp4", config);
-    expect(requests[0].messages[0].content).toContain("时长 8~40 秒");
+    expect(requests[0].messages[0].content).toContain("时长 15~60 秒");
     expect(requests[0].messages[0].content).not.toContain("【本场类型与判据】");
     expect(requests[0].messages[1].content).toContain("最多 12 个");
     // The default ceiling stays inside the single-pass path: one stage-1 call,
@@ -113,9 +113,23 @@ describe("selection controls reach actual detection and export", () => {
   });
 
   it("uses exact source-duration bounds for the explicit 1–2 minute preset in both languages", () => {
-    expect(clipLengthBounds("extended")).toEqual({ lo: 60, hi: 120 });
+    expect(CLIP_LENGTH_RANGES.extended).toEqual({ minSec: 60, maxSec: 120 });
     const en = highlightSystemPrompt({ ...transcript, language: "en" }, "extended");
     expect(en).toContain("Length 60–120 seconds");
-    expect(en).not.toContain("2–8 transcript sentences");
+    expect(en).not.toContain("3–12 transcript sentences");
+  });
+  it("grows a one-line pick into the 15–60s window instead of dropping it", async () => {
+    // 20 句 × 5 秒:LLM 只引一句,标准档的下界是 15 秒——旧版按长度直接丢,
+    // 现在必须按整句长大(这条同时锁住「不再产出 6–10 秒碎片」)。
+    const tiny: Transcript = {
+      ...transcript,
+      segments: Array.from({ length: 20 }, (_, i) => ({
+        id: i + 1, startSec: i * 5, endSec: i * 5 + 5, text: `第${i + 1}句独立完整的话`, words: [],
+      })),
+    };
+    vi.mocked(importSubtitleFile).mockResolvedValue(tiny);
+    const result = await autoClip("/source.mp4", config);
+    expect(result.candidates.length).toBeGreaterThan(0);
+    expect(result.candidates.every((c) => c.endSec - c.startSec >= 15)).toBe(true);
   });
 });

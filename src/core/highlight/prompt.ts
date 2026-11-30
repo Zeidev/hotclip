@@ -64,7 +64,7 @@ export const HIGHLIGHT_SYSTEM_PROMPT_ZH = `你是一位顶级短视频切片操�
 开场第一句若是口头填充语起句("嗯""然后""那个""其实")或者半截话,就把片段起点挪到下一句完整的话上(让那句成为片段第一句);口头语不要留在开场句里。
 
 【长度】
-时长 8~40 秒(对应逐句稿里约 2~8 句)。
+时长 15~60 秒(对应逐句稿里约 3~12 句)。短了就往后面的句子续,别把一句孤零零的话当切片交。
 
 【多片段拼接:两处内容隔得远,就必须用 parts】
 绝大多数切片是一段连续内容,直接用 quoteStart/quoteEnd 就够了。
@@ -140,7 +140,7 @@ If the single strongest line sits later in the clip rather than first, copy it v
 If the opening line starts on a filler interjection ("um", "well", "so") or is a fragment, move the clip's start to the next complete sentence so that one becomes the first line; never leave the filler in the hook.
 
 【Length】
-Length 8–40 seconds (roughly 2–8 transcript sentences).
+Length 15–60 seconds (roughly 3–12 transcript sentences). If that comes up short, run on into the following sentences rather than shipping a single orphan line.
 
 【Two far-apart moments? Then "parts" is REQUIRED】
 Almost every clip is one continuous stretch — just use quoteStart/quoteEnd.
@@ -216,7 +216,7 @@ En çarpıcı cümle kesitin ilk cümlesi değil de ortasında/ilerisindeyse onu
 Açılış cümlesi dolgu sözle başlıyorsa ("kardeşim", "vallahi", "bak", "şimdi", "yani") ya da yarım kalmışsa, kesitin başlangıcını bir sonraki tam cümlenin başına kaydır; dolgu söz kancada kalmaz.
 
 【Süre】
-Süre 8–40 saniye (kabaca 2–8 cümle).
+Süre 15–60 saniye (kabaca 3–12 cümle). Kısa kalırsa sonraki cümleleri de al; tek başına duran bir cümleyi kesit diye bırakma.
 
 【İki an birbirinden uzaksa "parts" ZORUNLU】
 Kesitlerin neredeyse tamamı tek bir akıştır — quoteStart/quoteEnd yeter.
@@ -347,16 +347,18 @@ export function highlightSystemPrompt(
     lang === "zh" ? HIGHLIGHT_SYSTEM_PROMPT_ZH : lang === "tr" ? HIGHLIGHT_SYSTEM_PROMPT_TR : HIGHLIGHT_SYSTEM_PROMPT_EN;
   if (length === "extended") {
     base = base
-      .replace(/时长 8~40 秒[^\n]*/, "时长 60~120 秒。围绕完整主题选足铺垫、演示和结论,不要为了缩短而截断内容。")
-      .replace(/Length 8–40 seconds[^\n]*/, "Length 60–120 seconds. Include a complete setup, demonstration and conclusion.")
-      .replace(/Süre 8–40 saniye[^\n]*/, "Süre 60–120 saniye. Konuyu baştan sona kuşat: hazırlık, gösterim ve sonuç eksiksiz olsun; kısaltmak için içeriği kesme.");
+      .replace(/时长 15~60 秒[^\n]*/, "时长 60~120 秒。围绕完整主题选足铺垫、演示和结论,不要为了缩短而截断内容。")
+      .replace(/Length 15–60 seconds[^\n]*/, "Length 60–120 seconds. Include a complete setup, demonstration and conclusion.")
+      .replace(/Süre 15–60 saniye[^\n]*/, "Süre 60–120 saniye. Konuyu baştan sona kuşat: hazırlık, gösterim ve sonuç eksiksiz olsun; kısaltmak için içeriği kesme.");
   } else if (length !== "standard") {
-    // 时长行按档改写(硬约束进 system prompt,选段时就按目标节奏挑)
+    // 时长行按档改写(硬约束进 system prompt,选段时就按目标节奏挑)。
+    // 措辞指向**下限**:老版写的是「宁短勿超」/「kısa kalması uzamasından iyidir」,
+    // 模型就真的贴着下限选——6–10 秒的碎片一半是这句话教出来的。
     const { minSec, maxSec } = CLIP_LENGTH_RANGES[length];
     base = base
-      .replace("时长 8~40 秒", `时长 ${minSec}~${maxSec} 秒(硬要求,宁短勿超)`)
-      .replace("Length 8–40 seconds", `Length ${minSec}–${maxSec} seconds (hard requirement)`)
-      .replace("Süre 8–40 saniye", `Süre ${minSec}–${maxSec} saniye (katı kural, kısa kalması uzamasından iyidir)`);
+      .replace("时长 15~60 秒", `时长 ${minSec}~${maxSec} 秒(硬性区间:不足 ${minSec} 秒就顺句子续下去,别只交一句)`)
+      .replace("Length 15–60 seconds", `Length ${minSec}–${maxSec} seconds (hard window: under ${minSec}s, run on into the next sentences instead of shipping one line)`)
+      .replace("Süre 15–60 saniye", `Süre ${minSec}–${maxSec} saniye (katı aralık: ${minSec} sn altında kalırsa sonraki cümleleri de al, tek cümleyle bırakma)`);
   }
   // 钩子/标题写法:管的是模型自己写的 title(选 hook 的那套判据已在字面量里)。
   // 必须在时长改写**之后**追加——教义块里不含时长档位字符串,反过来也不会被

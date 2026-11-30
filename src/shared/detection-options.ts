@@ -1,9 +1,14 @@
 import type { ClipLength, DetectionOptions, PromptLangChoice } from "./api-types";
 import { normalizeGenreId } from "../core/genre";
 
+/**
+ * 时长档。区间是硬界:短于下限的候选先按整句长大(detect.ts 的
+ * growUtteranceWindow),长不起来才丢——6–10 秒的碎片就是这么没的。
+ * standard 从 8–40 提到 15–60:15 秒以下完播与信息量都亏。
+ */
 export const CLIP_LENGTH_RANGES: Record<ClipLength, { minSec: number; maxSec: number }> = {
   short: { minSec: 10, maxSec: 30 },
-  standard: { minSec: 8, maxSec: 40 },
+  standard: { minSec: 15, maxSec: 60 },
   long: { minSec: 40, maxSec: 90 },
   extended: { minSec: 60, maxSec: 120 },
 };

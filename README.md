@@ -46,7 +46,7 @@ pnpm cli highlights "/path/游戏录播.mp4" --genre game --genre-custom "只选
 pnpm cli highlights "/path/直播回放.mp4" --subtitles "/path/原文.srt" --prompt-lang tr
 ```
 
-`--clip-length` 可选 `short` (10–30 秒)、`standard` (8–40 秒,默认)、`long` (40–90 秒)、`extended` (60–120 秒)。`--genre` 复用桌面全部品类 id,默认 `auto`,非法值会报错并列出可选项。非空的 `--genre-custom` 覆盖内置判据,所选品类仍控制证据通道和导出跳剪节奏。`--prompt-lang` 可选 `auto`(默认)、`zh`、`tr`、`en`,只影响 AI 提示词——ASR 的语言提示仍是 `--language`。
+`--clip-length` 可选 `short` (10–30 秒)、`standard` (15–60 秒,默认)、`long` (40–90 秒)、`extended` (60–120 秒)。`--genre` 复用桌面全部品类 id,默认 `auto`,非法值会报错并列出可选项。非空的 `--genre-custom` 覆盖内置判据,所选品类仍控制证据通道和导出跳剪节奏。`--prompt-lang` 可选 `auto`(默认)、`zh`、`tr`、`en`,只影响 AI 提示词——ASR 的语言提示仍是 `--language`。
 
 MCP 的 `clip_video` / `detect_highlights` 对应参数为 `genre`、`genreCustom`、`clipLength`、`maxClips`。录播监听窗口也可选择品类、时长和数量,文件夹监听与 webhook 均在启动时保存设置;修改后需重启监听,任务重试保留原设置。
 
@@ -192,7 +192,7 @@ LLM 只负责«挑哪段»并引用原文,时间戳由逐字转写**反向对齐
 - **模型请求有等待边界**:文字分析、画面研判和模型列表都能在无响应时结束等待；短暂限流或服务忙时最多自动重试一次,等待中可取消,错误提示隐藏回显密钥
 - **镜头切点吸附**:TransNetV2 本地检测真实镜头边界,切点自动吸附(词边界守卫绝不切掉说话)
 - **商品讲解模式(带货直播切片)**:填商品词,按「试用实测 > 卖点 > 价格机制」转化逻辑选段;纯憋单拉互动段(平台判违规)明确排除
-- **切片时长档**:短·10-30s / 标准·8-40s / 长·40-90s 一键切换重选段,目标时长作为硬约束进提示词
+- **切片时长档**:短·10-30s / 标准·15-60s / 长·40-90s 一键切换重选段,目标时长作为硬约束进提示词;短于下限的选段按整句长大(不直接丢弃)
 </details>
 
 ### 📝 字幕与文案:自动加字幕、发布文案一步到位

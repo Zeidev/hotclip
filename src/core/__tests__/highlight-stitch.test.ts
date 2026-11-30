@@ -173,7 +173,7 @@ describe("prompt 里的拼接约定", () => {
   it("系统提示词讲清「只在必须对照时才拼」并保留时长锚点", () => {
     const p = highlightSystemPrompt(tx);
     expect(p).toContain("parts");
-    expect(p).toContain("时长 8~40 秒"); // 时长档 replace 的锚点,不能被拼接段落挤掉
+    expect(p).toContain("时长 15~60 秒"); // 时长档 replace 的锚点,不能被拼接段落挤掉
     expect(p).toContain("不能制造原话里没有的意思");
   });
 
