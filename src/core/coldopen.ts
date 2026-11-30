@@ -9,7 +9,8 @@
  *  - planFlashForward:爆点**画面**闪现(下限 0.3s、上限 3s,靠响度峰值事件
  *    定位后按词边界扩到整句,视觉型钩子)——2026 调研:全网仅 0.04% 切片有
  *    visual hook,flash-forward(闪现结局再切回开头)是被人类工艺与开源实现
- *    互证的空白手法。
+ *    互证的空白手法。素材优先级见 planCrucialLine:有最炸台词时闪那句话
+ *    (原速可听清),没有才闪响度峰画面。
  */
 import type { TranscriptWord } from "../shared/api-types";
 import { buildTokenIndex, matchQuote } from "./highlight/match";
@@ -166,6 +167,33 @@ export function planColdOpen(
   minLeadSec?: number
 ): ColdOpenPlan | null {
   return planColdOpenDetailed(clipWords, hookText, clipStartSec, minLeadSec).plan;
+}
+
+/**
+ * 爆点闪现的首选素材:闪「全片最炸的那一句台词」,不是最响的那一下。
+ *
+ * 2026-11 改动:闪现不再变速(speed-ramp 的 1.4× 坡度已删),迷你片按原速播放。
+ * 原速之下响度峰(笑声/掌声/音效)只是一段听不出信息的噪声,而用户要的是
+ * 「把最关键的那个点说出来」——原速播出来的必须是一句话,观众才听得清。
+ * coldOpenQuote 的定义正好是「片段中段最炸、但不在开头的一句」,所以先拿它
+ * (缺席退回 hook)定位,窗口径与钩子句冷开场**逐字相同**(词边界收口、1-4 秒、
+ * near-start 守卫按出处给,见 planColdOpenDetailed)。
+ *
+ * 返回 null 不是错误:引文缺席(纯画面/静音/无转写)、对不上转写、贴着开头或
+ * 太短时都返回 null,由调用方回退到响度峰画面闪现。纯函数。
+ */
+export function planCrucialLine(
+  clipWords: TranscriptWord[],
+  material: ColdOpenMaterial | undefined,
+  clipStartSec: number
+): ColdOpenPlan | null {
+  if (!material) return null;
+  return planColdOpenDetailed(
+    clipWords,
+    material.text,
+    clipStartSec,
+    material.source === "quote" ? COLD_OPEN_QUOTE_MIN_LEAD_SEC : COLD_OPEN_SKIP_NEAR_START_SEC
+  ).plan;
 }
 
 /** 闪现片段:峰值前带一点铺垫帧、峰值后留一点余韵(下限,实际按词边界扩,见 flashWindow)。 */

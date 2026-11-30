@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import {
   planColdOpen,
   planColdOpenDetailed,
+  planCrucialLine,
   planFlashForward,
   flashWindow,
   coldOpenMaterial,
@@ -360,6 +361,45 @@ describe("planColdOpenDetailed(守卫按出处给 + 失败原因)", () => {
     const d = planColdOpenDetailed(tiny, "炸", clipStart, COLD_OPEN_QUOTE_MIN_LEAD_SEC);
     expect(d.plan).toBeNull();
     expect(d.skipped).toBe("too-short");
+  });
+});
+
+// 2026-11 用户要求:爆点闪现「hızlandırma olmasın ve en can alıcı noktayı söylesin」。
+// 迷你片的 1.4× 坡度下线 → 原速播放 → 响度峰(笑声/掌声)原速播出来只是噪声,
+// 所以素材优先级反过来:先闪全片最炸的那句台词,定位不到才闪响度峰画面。
+describe("planCrucialLine(闪现优先闪「最炸的那一句」)", () => {
+  const clipStart = 100;
+  const clipWords = [
+    ...words("今天给大家带来一款超级好用的纸巾", 100), // 15 字 ≈ 7.5s 铺垫
+    ...words("直接倒半杯水都不带渗", 120), // 中段那句(20s 处)
+  ];
+  const quote = { text: "直接倒半杯水都不带渗", source: "quote" as const };
+
+  it("中段引文 → 闪它本身(词边界收口、上限 4 秒),这就是要「说给观众听」的那句", () => {
+    const p = planCrucialLine(clipWords, quote, clipStart)!;
+    expect(p.startSec).toBeCloseTo(120, 3);
+    expect(p.endSec).toBeCloseTo(124, 3); // 5s 的句子截到 MAX=4s
+    expect(p.endSec - p.startSec).toBeLessThanOrEqual(COLD_OPEN_MAX_SEC + 1e-6);
+    expect(clipWords.some((w) => Math.abs(w.endSec - p.endSec) < 1e-6)).toBe(true);
+  });
+
+  it("出处决定守卫口径:同一条 4 秒处的引文,quote 放行、hook 被拒(与冷开场同一条口径)", () => {
+    const fourSecIn = [...words("开场白铺垫一二三", clipStart), ...words("直接倒半杯水都不带渗", 104)];
+    const text = "直接倒半杯水都不带渗";
+    expect(planCrucialLine(fourSecIn, { text, source: "quote" }, clipStart)!.startSec).toBeCloseTo(104, 3);
+    expect(planCrucialLine(fourSecIn, { text, source: "hook" }, clipStart)).toBeNull();
+  });
+
+  it("引文就是切口那句 → null:闪现不能把观众几秒后就要看到的再演一遍", () => {
+    const atStart = [...words("直接倒半杯水都不带渗", clipStart), ...words("后面还有很多话要说", 130)];
+    expect(planCrucialLine(atStart, quote, clipStart)).toBeNull();
+  });
+
+  it("素材缺席(纯画面/静音)/对不上转写/太短 → null,调用方回退响度峰画面", () => {
+    expect(planCrucialLine(clipWords, undefined, clipStart)).toBeNull();
+    expect(planCrucialLine(clipWords, { text: "转写里根本没有这句", source: "hook" }, clipStart)).toBeNull();
+    const tiny = [...words("很长的铺垫内容一直在说话不停地说", clipStart), ...words("炸", 115)];
+    expect(planCrucialLine(tiny, { text: "炸", source: "quote" }, clipStart)).toBeNull();
   });
 });
 

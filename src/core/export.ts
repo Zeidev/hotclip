@@ -26,6 +26,7 @@ import { measurePieceColors, planPieceColorGrades } from "./color-match";
 import { detectFileOnsets, repeatBeatGrid } from "./beat";
 import {
   planColdOpenDetailed,
+  planCrucialLine,
   planFlashForward,
   coldOpenMaterial,
   COLD_OPEN_SKIP_NEAR_START_SEC,
@@ -94,7 +95,6 @@ import { lintSubtitleTimeline } from "./subtitle-quality";
 import { buildOverlayPayload, isWebCaptionStyle, type OverlayRenderFn, type WebCaptionStyle } from "./caption-overlay/payload";
 import { probeMedia } from "./probe";
 import { runClipQa, maxVisualGapSec, pacingPunchPoints, missingHookPayoffs, summarizeSubjectCoverage, type ClipQaReport } from "./qa";
-import { planHookRamp } from "./speed-ramp";
 import type { FillMode } from "./fill";
 import { lintClipContent } from "./content-lint";
 import { mapSensitiveRanges } from "./sensitive-words";
@@ -335,8 +335,14 @@ export interface ClipRenderOutcome {
    * 空。加这个字段是因为「开了开关、成片里看不到、也查不到为什么」无法排查。
    */
   coldOpenSkipped?: ColdOpenSkip;
-  /** True 表示前置的迷你片是「爆点闪现」(0.3-1s 画面钩子)而非钩子句。 */
+  /** True 表示前置的迷你片是「爆点闪现」(视觉钩子)而非钩子句。 */
   flashForward: boolean;
+  /**
+   * 闪现闪的是哪一刻:`line` = 全片最炸的那句台词(coldOpenQuote,hook 兜底),
+   * `peak` = 响度峰画面。没做闪现时为空。加这个字段的理由和 coldOpenSkipped
+   * 一样:回执只说「闪现了」看不出闪的是哪一段,而这两者的观感完全不同。
+   */
+  flashSource?: "line" | "peak";
   /** True when the AI teaser was burned in as an opening hook. */
   openingHookBurned: boolean;
   /** 实际烧进画面的译文行数;没开双语/翻译失败为 0。 */
@@ -1466,6 +1472,8 @@ export async function exportClips(
       let coldOpenPlan: ColdOpenPlan | null = null;
       // 迷你片是「爆点闪现」而非钩子句时为 true(回执要区分两种开场形态)
       let flashForwardUsed = false;
+      // 闪现闪的是哪一刻:line = 全片最炸的那句台词,peak = 响度峰画面
+      let flashSource: "line" | "peak" | undefined;
       // 没做出前置的原因(进回执)。静默失败等于没做:实测整批 47 条成片只有
       // 1 条真出了前置,而选段数据里 coldOpenQuote 明明有值,当时无处可查。
       let coldOpenSkipped: ColdOpenSkip | undefined;
@@ -1481,7 +1489,18 @@ export async function exportClips(
         // 0.04% 切片有 visual hook);闪不出来(全程无显著峰)回退钩子句。
         // clip.flashForward 是一片多版的结构差异维度(该变体单独开闪现)
         if (options.flashForward || clip.flashForward) {
-          // 候选带上持续能量分和响区间:挑窗按「真正炸得久的那一下」,窗盖整段爆发
+          // 「把最关键的那个点说出来」:迷你片不再变速(见 speed-ramp),原速之下
+          // 响度峰(笑声/掌声/音效)只是听不出信息的噪声——所以先闪全片最炸的那句
+          // 台词(coldOpenQuote,hook 兜底),让它原速把一件事说清楚。
+          const linePlan = planCrucialLine(clip.words ?? [], coMaterial, clip.startSec);
+          // 拼接片:引文窗是从源片单独切一刀,必须整个落在某一段内,否则会把被剪掉的
+          // 空隙内容当钩子放进成片(与钩子句冷开场同一条守卫)
+          if (linePlan && (!stitched || withinOnePiece(pieces, linePlan.startSec, linePlan.endSec))) {
+            coldOpenPlan = linePlan;
+            flashSource = "line";
+          }
+          // 响度峰画面闪现(回退素材):候选带上持续能量分和响区间——挑窗按
+          // 「真正炸得久的那一下」,窗盖整段爆发
           const farEnough = peakMoments
             .filter((p) => p.outSec >= FLASH_SKIP_NEAR_START_SEC)
             .map((p) => ({
@@ -1491,13 +1510,18 @@ export async function exportClips(
               startSec: p.startSec,
               endSec: p.endSec,
             }));
-          coldOpenPlan = planFlashForward(
+          const peakPlan = coldOpenPlan ? null : planFlashForward(
             farEnough,
             plan ? plan.segments : [{ startSec: clip.startSec, endSec: clip.endSec }],
             // 词流只用于把闪现窗扩到「一整句」——0.7 秒的固定窗只截到半句
             // (实测「…anlatsam」),观众看不懂,冷开场等于噪声
             clip.words ?? []
           );
+          // 有引文就不再闪第二遍:响度峰只在引文这条路走不通时才顶上
+          if (!coldOpenPlan && peakPlan) {
+            coldOpenPlan = peakPlan;
+            flashSource = "peak";
+          }
           flashForwardUsed = coldOpenPlan !== null;
           if (!flashForwardUsed && !options.coldOpen) coldOpenSkipped = "no-peak";
         }
@@ -1556,11 +1580,10 @@ export async function exportClips(
           const miniPath = outPath.replace(/\.mp4$/, ".hook.mp4");
           const bodyPath = outPath.replace(/\.mp4$/, ".body.mp4");
           const miniDur = coPlan.endSec - coPlan.startSec;
-          // 爆点闪现是预告片:1.4× 变速(画面 setpts + 声音 atempo,音高不变)。
-          // 字幕按源时间烧进迷你片、烧完再压缩时间戳,卡拉OK 自动跟着快。
-          // 迷你片在成片里的时长 = miniOutDur,coldOpenSec 及下游全读它。
-          const hookRamp = planHookRamp({ sourceSec: miniDur, isFlash: flashForwardUsed });
-          const miniOutDur = hookRamp ? hookRamp.outputSec : miniDur;
+          // 迷你片按**原速**播放:此前爆点闪现会拿 1.4× 变速(画面 setpts + 声音
+          // atempo),语速被推快就听不清「最关键的那个点」——2026-11 变速整条
+          // 下线,迷你片时长 = 源时长。冷开场/闪现都要让观众听清那句话,没有例外。
+          const miniOutDur = miniDur;
           // 接缝走了过场就缩短了 [0, coldOpenSec) 的偏移(见下方 crossfadeClips)
           let seamFadeSec = 0;
           const ok = await (async (): Promise<boolean> => {
@@ -1607,8 +1630,8 @@ export async function exportClips(
                 ? { durationSec: miniDur, fps: srcInfo.fps, punchTo: ZOOM_PUNCH_END, ...zoomGeometry(Boolean(miniTrack)) }
                 : undefined;
             const miniCutOptions = miniTrack
-              ? { ...sourceStreams, srcW: srcWidth, srcH: srcHeight, trackPlan: miniTrack, autoZoom: miniPunch, visualEnhance: miniVisualEnhance, color: activeColor, subtitlePath: miniAssPath, fontsDir: miniAssPath ? options.fontsDir : undefined, normalizeLoudness: baseNormalizeLoudness, denoise: baseDenoise, speedRate: hookRamp?.rate, muteRanges: options.muteTerms && clip.words ? mapSensitiveRanges(clip.words, options.muteTerms, [{ startSec: coPlan.startSec, endSec: coPlan.endSec }]) : undefined, watermark, crf: options.crf, encoder: videoEncoder }
-              : { ...sourceStreams, srcW: srcWidth, srcH: srcHeight, uiCrop, vertical: options.vertical, fillMode: options.fillMode, autoZoom: miniPunch, visualEnhance: miniVisualEnhance, color: activeColor, subtitlePath: miniAssPath, fontsDir: miniAssPath ? options.fontsDir : undefined, normalizeLoudness: baseNormalizeLoudness, denoise: baseDenoise, speedRate: hookRamp?.rate, muteRanges: options.muteTerms && clip.words ? mapSensitiveRanges(clip.words, options.muteTerms, [{ startSec: coPlan.startSec, endSec: coPlan.endSec }]) : undefined, watermark, crf: options.crf, encoder: videoEncoder };
+              ? { ...sourceStreams, srcW: srcWidth, srcH: srcHeight, trackPlan: miniTrack, autoZoom: miniPunch, visualEnhance: miniVisualEnhance, color: activeColor, subtitlePath: miniAssPath, fontsDir: miniAssPath ? options.fontsDir : undefined, normalizeLoudness: baseNormalizeLoudness, denoise: baseDenoise, muteRanges: options.muteTerms && clip.words ? mapSensitiveRanges(clip.words, options.muteTerms, [{ startSec: coPlan.startSec, endSec: coPlan.endSec }]) : undefined, watermark, crf: options.crf, encoder: videoEncoder }
+              : { ...sourceStreams, srcW: srcWidth, srcH: srcHeight, uiCrop, vertical: options.vertical, fillMode: options.fillMode, autoZoom: miniPunch, visualEnhance: miniVisualEnhance, color: activeColor, subtitlePath: miniAssPath, fontsDir: miniAssPath ? options.fontsDir : undefined, normalizeLoudness: baseNormalizeLoudness, denoise: baseDenoise, muteRanges: options.muteTerms && clip.words ? mapSensitiveRanges(clip.words, options.muteTerms, [{ startSec: coPlan.startSec, endSec: coPlan.endSec }]) : undefined, watermark, crf: options.crf, encoder: videoEncoder };
             // 迷你片是新编码的,正片若来自 -c:v copy 或缓存,两者的 SPS/PPS
             // 不同——`-f concat -c copy` 只发布第一段(迷你片)的参数集,正片
             // 帧按错误的参数解码,接缝处就是花屏/卡顿。只在真要前置时把正片
@@ -1986,6 +2009,7 @@ export async function exportClips(
         coldOpenSec,
         coldOpenSkipped: coldOpenSec === null ? coldOpenSkipped : undefined,
         flashForward: flashForwardUsed,
+        flashSource: flashForwardUsed ? flashSource : undefined,
         openingHookBurned: Boolean(openingHook),
         translatedLines: transLines.length,
         shotSnap,

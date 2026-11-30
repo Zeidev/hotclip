@@ -519,7 +519,7 @@ export const en = {
     optAlign: "Precise timing",
     optAlignHint: "Re-decode the selected clips' audio before export to fix word-synced captions, jump cuts and cut points — Chinese/English text uses Paraformer's integrated word timestamps (±50ms; first use downloads a ~240MB model), other languages use your configured whisper.cpp binary and model (no download). Skipped when the transcript is already Paraformer; falls back safely when alignment is unreliable (e.g. music) or whisper.cpp is not configured",
     optFlash: "Flash-forward",
-    optFlashHint: "Flash 0.3-1s of the clip's emotional peak at the very start, then cut back — the visual-hook version of the cold open (only 0.04% of clips have one; real differentiation). Takes priority over Cold open when both are on; falls back to the hook line when no clear peak exists; skipped when the peak is already within the first 6s",
+    optFlashHint: "Flash the clip's most explosive line (the point that matters) at the very start at normal speed, then cut back — the visual-hook version of the cold open (only 0.04% of clips have one; real differentiation). Takes priority over Cold open when both are on; when no matching line exists it falls back to the picture at the clip's emotional peak",
     optSfx: "Sound accents",
     optSfxHint: "A few SFX placed on the frames that matter: whoosh on stitch/cold-open seams, a ding on the emotional peak, a soft pop as the opening hook lands — at most 3 per clip, less is more; video stream untouched, levels sit under the voice",
     optBgm: "BGM",

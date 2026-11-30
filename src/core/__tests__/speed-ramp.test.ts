@@ -1,24 +1,10 @@
 import { describe, it, expect } from "vitest";
-import {
-  HOOK_RAMP_RATE,
-  HOOK_RAMP_MIN_SEC,
-  rampDuration,
-  speedVideoStage,
-  speedAudioStage,
-  planHookRamp,
-} from "../speed-ramp";
+import { speedVideoStage, speedAudioStage } from "../speed-ramp";
 import { buildCutArgs, buildJumpCutArgs, buildVideoFilters } from "../cut";
 
-describe("rampDuration(时长换算)", () => {
-  it("1.4× 时 1.4s 变 1.0s;倍率非法按 1 算(不变速)", () => {
-    expect(rampDuration(1.4, HOOK_RAMP_RATE)).toBe(1);
-    expect(rampDuration(2, 1)).toBe(2);
-    expect(rampDuration(2, 0)).toBe(2);
-    expect(rampDuration(2, NaN)).toBe(2);
-    expect(rampDuration(2, -1.4)).toBe(2);
-  });
-});
-
+// 2026-11:钩子/闪现迷你片的 1.4× 坡度(planHookRamp)已删除——闪现按原速播放。
+// 这里钉的是 cut 自己的变速接线,不是迷你片策略(那条策略的回归锁在
+// coldopen.test.ts / export 的回执里)。
 describe("speedVideoStage / speedAudioStage(滤镜串)", () => {
   it("画面 setpts、声音 atempo,都保留 4 位倍率", () => {
     expect(speedVideoStage(1.4)).toBe("setpts=(PTS-STARTPTS)/1.4000");
@@ -39,21 +25,9 @@ describe("speedVideoStage / speedAudioStage(滤镜串)", () => {
   });
 });
 
-describe("planHookRamp(什么时候变速)", () => {
-  it("只有爆点闪现变速,钩子句冷开场不动(语速被推快就是赶场)", () => {
-    expect(planHookRamp({ sourceSec: 2.5, isFlash: false })).toBeNull();
-    expect(planHookRamp({ sourceSec: 2.5, isFlash: true })).toEqual({ rate: HOOK_RAMP_RATE, outputSec: 1.786 });
-  });
-
-  it("太短的迷你片不变速(再快就成了一次闪)", () => {
-    expect(planHookRamp({ sourceSec: HOOK_RAMP_MIN_SEC - 0.01, isFlash: true })).toBeNull();
-    expect(planHookRamp({ sourceSec: HOOK_RAMP_MIN_SEC, isFlash: true })).not.toBeNull();
-  });
-});
-
 describe("buildCutArgs 接线(变速)", () => {
   it("画面 setpts 在滤镜链最后(字幕烧完之后),声音 atempo 在音频链最后", () => {
-    const args = buildCutArgs("in.mp4", "out.mp4", 5, 7.4, { speedRate: HOOK_RAMP_RATE, subtitlePath: "c.ass" });
+    const args = buildCutArgs("in.mp4", "out.mp4", 5, 7.4, { speedRate: 1.4, subtitlePath: "c.ass" });
     const vf = args[args.indexOf("-vf") + 1];
     expect(vf.endsWith("setpts=(PTS-STARTPTS)/1.4000")).toBe(true);
     expect(vf.indexOf("subtitles=")).toBeLessThan(vf.indexOf("setpts="));
@@ -64,7 +38,7 @@ describe("buildCutArgs 接线(变速)", () => {
   });
 
   it("变速时 -t 挪到 -i 前面(量源时间;放输出侧会多吃 1.4 倍的源)", () => {
-    const fast = buildCutArgs("in.mp4", "out.mp4", 5, 8, { speedRate: HOOK_RAMP_RATE });
+    const fast = buildCutArgs("in.mp4", "out.mp4", 5, 8, { speedRate: 1.4 });
     expect(fast.indexOf("-t")).toBeLessThan(fast.indexOf("-i"));
     expect(fast[fast.indexOf("-t") + 1]).toBe("00:00:03.000");
     const plain = buildCutArgs("in.mp4", "out.mp4", 5, 8, {});

@@ -516,7 +516,7 @@ export const tr = {
     optAlign: "Hassas zamanlama",
     optAlignHint: "Dışa aktarmadan önce seçili kliplerin sesini yeniden çözerek kelime senkronlu altyazıları, atlamalı kesimleri ve kesim noktalarını düzelt — Çince/İngilizce metin Paraformer'ın entegre kelime düzeyi zaman damgalarını kullanır (±50ms; ilk kullanımda ~240MB model indirir), diğer diller ayarladığın whisper.cpp binary ve modelini kullanır (indirme yok). Ana döküm zaten Paraformer ise atlanır; hizalama güvenilmezse (örn. müzik) veya whisper.cpp ayarlı değilse güvenle geri düşer",
     optFlash: "Flash-forward",
-    optFlashHint: "Klibin duygusal zirvesinden 0,3-1sn'yi en başta flaşlayıp kesime dön — soğuk açılışın görsel kanca versiyonu (kliplerin yalnızca %0,04'ünde var; gerçek farklılaşma). İkisi de açıksa Soğuk açılışın önüne geçer; net zirve yoksa kanca satırına döner; zirve ilk 6sn içindeyse atlanır",
+    optFlashHint: "Klibin en can alıcı cümlesini (asıl mesele) en başta normal hızda gösterip kesime dön — soğuk açılışın görsel kanca versiyonu (kliplerin yalnızca %0,04'ünde var; gerçek farklılaşma). İkisi de açıksa Soğuk açılışın önüne geçer; eşleşen bir cümle bulunamazsa duygusal zirvenin görüntüsüne döner",
     optSfx: "Ses vurguları",
     optSfxHint: "Önemli kareler üzerine birkaç SFX yerleştir: birleştirme/açılış eklerinde whoosh, duygusal zirvede ding, açılış kancası otururken yumuşak pop — klip başına en fazla 3, az çoktur; video akışına dokunulmaz, seviyeler sesin altında kalır",
     optBgm: "BGM",
